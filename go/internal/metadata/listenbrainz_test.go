@@ -20,10 +20,14 @@ func TestListenBrainzPopularTracksSimilarArtistsAndFreshReleases(t *testing.T) {
 				{"recording_mbid":"rec-1","recording_name":"One More Time","release_group_mbid":"rg-1","release_name":"Discovery","artist_name":"Daft Punk","length":320000,"total_listen_count":150000},
 				{"recording_mbid":"rec-2","recording_name":"Harder, Better, Faster, Stronger","release_group_mbid":"rg-1","release_name":"Discovery","length":224000,"total_listen_count":120000}
 			]`))
-		case "/1/similarity/artist/art-1":
+		case "/similar-artists/json":
+			if r.URL.Query().Get("artist_mbids") != "art-1" || r.URL.Query().Get("algorithm") == "" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
 			_, _ = w.Write([]byte(`[
-				{"artist_mbid":"art-2","name":"Justice","score":0.92},
-				{"artist_mbid":"art-3","name":"Phoenix","score":0.85}
+				{"artist_mbid":"art-2","name":"Justice","score":9200,"reference_mbid":"art-1"},
+				{"artist_mbid":"art-3","name":"Phoenix","score":8500,"reference_mbid":"art-1"}
 			]`))
 		case "/1/explore/fresh-releases/":
 			_, _ = w.Write([]byte(`{

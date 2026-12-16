@@ -64,8 +64,10 @@ func TestEnrichersNoopWhenDisabledAndEnrichWhenEnabled(t *testing.T) {
 	}
 	suite := NewEnricherSuite(endpoints, NewRateLimitedHTTPClient("0.3.0-test", srv.Client()), library.NewMetadataCache(db))
 
-	// Disabled settings -> strictly zero HTTP calls
+	// Disabled settings -> strictly zero HTTP calls (UI M94: Deezer defaults on,
+	// so explicitly model the user opting every provider out).
 	disabledSettings := config.DefaultSettings().Metadata
+	disabledSettings.DeezerEnabled = false
 	empty := suite.EnrichArtist(context.Background(), disabledSettings, "art-1", "Daft Punk")
 	if empty.Bio != "" || empty.AvatarURL != "" || empty.BannerURL != "" || len(empty.SimilarArtists) != 0 {
 		t.Fatalf("expected empty enrichment when disabled, got %+v", empty)

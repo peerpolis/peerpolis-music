@@ -87,7 +87,7 @@ func TestMetadataAggregatorOrchestrationAndLocalFallback(t *testing.T) {
 			}`))
 		case "/lb/1/popularity/top-recordings-for-artist/art-1":
 			_, _ = w.Write([]byte(`[{"recording_mbid":"rec-1","recording_name":"One More Time","release_group_mbid":"rg-1","release_name":"Discovery","length":320000}]`))
-		case "/lb/1/similarity/artist/art-1":
+		case "/lb/similar-artists/json":
 			// Simulate secondary endpoint failure -> aggregator must degrade gracefully
 			w.WriteHeader(http.StatusInternalServerError)
 		case "/caa/release/rel-1/front-250", "/caa/release-group/rg-1/front-250", "/caa/release-group/rg-1/front-500":

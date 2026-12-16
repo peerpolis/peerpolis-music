@@ -837,7 +837,7 @@ func DefaultSettings() Settings {
 			TheAudioDBEnabled:      false,
 			FanartTVEnabled:        false,
 			LastFMEnabled:          false,
-			DeezerEnabled:          false,
+			DeezerEnabled:          true,
 		},
 		Daemon: DaemonSettings{
 			GRPCAddr:              "",

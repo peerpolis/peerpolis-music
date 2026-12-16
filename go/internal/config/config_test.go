@@ -92,8 +92,8 @@ func TestSettingsStoreDefaultsAndPersistence(t *testing.T) {
 	if !got.Metadata.MusicBrainzEnabled || !got.Metadata.CoverArtArchiveEnabled || !got.Metadata.ListenBrainzEnabled || !got.Metadata.LRCLIBEnabled {
 		t.Fatalf("expected core providers enabled by default: %+v", got.Metadata)
 	}
-	if got.Metadata.TheAudioDBEnabled || got.Metadata.FanartTVEnabled || got.Metadata.LastFMEnabled || got.Metadata.DeezerEnabled {
-		t.Fatalf("expected optional enrichers disabled by default: %+v", got.Metadata)
+	if got.Metadata.TheAudioDBEnabled || got.Metadata.FanartTVEnabled || got.Metadata.LastFMEnabled || !got.Metadata.DeezerEnabled {
+		t.Fatalf("expected optional enrichers disabled by default except Deezer (UI M94): %+v", got.Metadata)
 	}
 	if !got.Playback.PreferPeerPolisGroups || got.Playback.ExternalFallbackMode != ExternalFallbackAuto || got.Playback.QualityProfile != "lossless" {
 		t.Fatalf("unexpected default playback resolver preferences: %+v", got.Playback)
@@ -493,5 +493,23 @@ func TestM27_2MirrorSettingsDefaultsNormalizationAndEffectiveDir(t *testing.T) {
 	gotReloaded := reloaded.Get().Mirror
 	if !gotReloaded.Enabled || gotReloaded.Dir != customDir || gotReloaded.MaxBytes != 2<<30 {
 		t.Fatalf("reloaded MirrorSettings mismatch: %+v", gotReloaded)
+	}
+}
+
+func TestM94DefaultSettingsEnableDeezerButRespectPersistedFalse(t *testing.T) {
+	t.Parallel()
+	if !DefaultSettings().Metadata.DeezerEnabled {
+		t.Fatal("fresh defaults must enable Deezer public metadata (UI M94)")
+	}
+	path := filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(path, []byte(`{"metadata":{"deezer_enabled":false}}`), 0o600); err != nil {
+		t.Fatalf("write settings: %v", err)
+	}
+	store, err := NewSettingsStore(path)
+	if err != nil {
+		t.Fatalf("NewSettingsStore: %v", err)
+	}
+	if store.Get().Metadata.DeezerEnabled {
+		t.Fatal("persisted deezer_enabled=false must remain respected after load")
 	}
 }

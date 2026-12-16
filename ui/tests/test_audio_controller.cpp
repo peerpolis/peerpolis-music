@@ -103,6 +103,7 @@ private slots:
     void eqClampingReplayGainScalingAndLocaleSafeLavfi();
     void scrobbleThresholdSingleFireAndScrubProtection();
     void radioModeQueueRefillThreshold();
+    void m94RadioMetadataModeAndEarlySkipFeedback();
     void partyDriftToleranceAndFeedbackLoopGuard();
     void m12TelemetryPropertiesAndMatching();
     void m12NowPlayingIdentityAndQueueListOps();
@@ -1167,6 +1168,85 @@ void TestAudioController::radioModeQueueRefillThreshold() {
     ctrl.stopRadio();
     QCOMPARE(ctrl.radioActive(), false);
     QVERIFY(ctrl.radioSeedLabel().isEmpty());
+}
+
+void TestAudioController::m94RadioMetadataModeAndEarlySkipFeedback() {
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    CoreBridge bridge;
+    QVERIFY2(bridge.start(makeOfflineCoreConfig(tempDir)), "offline core failed to start");
+    QSignalSpy callSpy(&bridge, &CoreBridge::callFinished);
+    const auto callCount = [&callSpy](const QString& method) {
+        int count = 0;
+        for (const QList<QVariant>& args : callSpy) {
+            if (args.at(1).toString() == method) {
+                ++count;
+            }
+        }
+        return count;
+    };
+
+    auto mockOwner = std::make_unique<MockAudioBackend>(true, true, true);
+    auto* mock = mockOwner.get();
+    AudioController ctrl(std::move(mockOwner));
+    ctrl.attachCoreBridge(&bridge);
+    ctrl.setSessionSaveDebounceMsForTest(600000);
+    ctrl.setEarlyPrefetchEnabledForTest(false);
+
+    QVariantList tracks;
+    QVariantMap t1 = makeTrack(QStringLiteral("rd1"), QStringLiteral("Radio One"), QStringLiteral("Artist A"), 200000);
+    t1.insert(QStringLiteral("artist_mbid"), QStringLiteral("art-a"));
+    QVariantMap t2 = makeTrack(QStringLiteral("rd2"), QStringLiteral("Radio Two"), QStringLiteral("Artist B"), 200000);
+    t2.insert(QStringLiteral("artist_mbid"), QStringLiteral("art-b"));
+    QVariantMap t3 = makeTrack(QStringLiteral("rd3"), QStringLiteral("Radio Three"), QStringLiteral("Artist C"), 200000);
+    tracks.append(t1);
+    tracks.append(t2);
+    tracks.append(t3);
+
+    QSignalSpy stateSpy(&ctrl, &AudioController::radioStateChanged);
+    ctrl.startRadioQueue(
+        QVariantMap{{QStringLiteral("seed_type"), QStringLiteral("artist")}, {QStringLiteral("artist_name"), QStringLiteral("Seed")}},
+        QStringLiteral("Seed Radio"),
+        tracks,
+        QStringLiteral("radio-session-94"),
+        QStringLiteral("focused"),
+        QVariantList{QStringLiteral("listenbrainz"), QStringLiteral("deezer")},
+        true,
+        QStringLiteral("Using local tags")
+    );
+    QVERIFY(ctrl.radioActive());
+    QCOMPARE(ctrl.radioMode(), QStringLiteral("focused"));
+    QCOMPARE(ctrl.radioProvidersSummary(), QStringLiteral("ListenBrainz, Deezer"));
+    QVERIFY(ctrl.radioDegraded());
+    QCOMPARE(ctrl.radioWarning(), QStringLiteral("Using local tags"));
+    QVERIFY(stateSpy.count() >= 1);
+
+    // setRadioMode updates the property and calls radio.setMode on the core.
+    const int beforeSetMode = callCount(QStringLiteral("radio.setMode"));
+    ctrl.setRadioMode(QStringLiteral("discovery"));
+    QCOMPARE(ctrl.radioMode(), QStringLiteral("discovery"));
+    QTRY_VERIFY_WITH_TIMEOUT(callCount(QStringLiteral("radio.setMode")) > beforeSetMode, 3000);
+    ctrl.setRadioMode(QStringLiteral("bogus"));
+    QCOMPARE(ctrl.radioMode(), QStringLiteral("discovery"));
+
+    // Early manual next (< min(20 s, 25% duration)) fires skip_early feedback.
+    ctrl.applyResolvedStream(makeCandidate(QStringLiteral("rd-c1"), QStringLiteral("http://127.0.0.1:17420/stream/rd/1")));
+    ctrl.setSimulatedPositionMs(1000);
+    ctrl.next();
+    QTRY_VERIFY_WITH_TIMEOUT(callCount(QStringLiteral("radio.feedback")) == 1, 3000);
+
+    // Natural finish at >=75% fires completed feedback for the next track.
+    ctrl.applyResolvedStream(makeCandidate(QStringLiteral("rd-c2"), QStringLiteral("http://127.0.0.1:17420/stream/rd/2")));
+    ctrl.setSimulatedPositionMs(150000);
+    mock->triggerEndOfMedia();
+    QTRY_VERIFY_WITH_TIMEOUT(callCount(QStringLiteral("radio.feedback")) == 2, 3000);
+
+    ctrl.stopRadio();
+    QVERIFY(!ctrl.radioActive());
+    QCOMPARE(ctrl.radioMode(), QStringLiteral("balanced"));
+    QVERIFY(ctrl.radioProvidersSummary().isEmpty());
+    QVERIFY(!ctrl.radioDegraded());
+    QVERIFY(ctrl.radioWarning().isEmpty());
 }
 
 void TestAudioController::partyDriftToleranceAndFeedbackLoopGuard() {

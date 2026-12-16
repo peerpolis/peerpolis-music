@@ -32,8 +32,10 @@ func TestRouterMilestone7AllCommandsAndSecretRedaction(t *testing.T) {
 		switch {
 		case r.URL.Path == "/1/submit-listens":
 			_, _ = w.Write([]byte(`{"status":"ok"}`))
-		case strings.HasPrefix(r.URL.Path, "/1/similarity/artist/"):
-			_, _ = w.Write([]byte(`[{"artist_mbid":"art-sim-1","name":"Justice","score":0.9}]`))
+		case r.URL.Path == "/similar-artists/json":
+			_, _ = w.Write([]byte(`[{"artist_mbid":"art-sim-1","name":"Justice","score":900,"reference_mbid":"art-seed-1"}]`))
+		case r.URL.Path == "/similar-recordings/json":
+			_, _ = w.Write([]byte(`[{"recording_mbid":"rec-r1b","recording_name":"Aerodynamic","artist_credit_name":"Daft Punk","release_name":"Discovery","score":850,"reference_mbid":"rec-seed"}]`))
 		case strings.HasPrefix(r.URL.Path, "/1/popularity/top-recordings-for-artist/art-seed-1"):
 			_, _ = w.Write([]byte(`[{"recording_mbid":"rec-r1","recording_name":"Digital Love","artist_name":"Daft Punk","length":300000}]`))
 		case strings.HasPrefix(r.URL.Path, "/1/popularity/top-recordings-for-artist/art-sim-1"):

@@ -74,6 +74,19 @@ func (y *YouTubeResolver) Resolve(ctx context.Context, track metadata.TrackMeta,
 	if title == "" {
 		return nil, errors.New("youtube: empty track title")
 	}
+	// UI M94: an explicit YouTube video id from statistical Auto-Radio selects
+	// that exact Core M45 automix video without re-searching.
+	if explicitVideoID := strings.TrimSpace(track.YouTubeVideoID); explicitVideoID != "" {
+		cand := MapYouTubeCandidateToStream(track, &pbv1.YouTubeCandidate{
+			VideoId:         explicitVideoID,
+			Title:           title,
+			Artist:          artist,
+			Album:           album,
+			DurationMs:      uint64(maxInt64(track.DurationMS, 0)),
+			IsOfficialMusic: true,
+		})
+		return []StreamCandidate{cand}, nil
+	}
 	query := strings.TrimSpace(artist + " " + title)
 	resp, err := y.bridge.SearchYouTube(ctx, &pbv1.SearchYouTubeRequest{
 		Query:      query,

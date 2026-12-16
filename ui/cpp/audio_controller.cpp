@@ -30,6 +30,44 @@ QVariantMap sanitizeTrackMap(const QVariantMap& raw) {
     return out;
 }
 
+QString normalizeRadioModeValue(const QString& raw) {
+    const QString mode = raw.trimmed().toLower();
+    if (mode == QStringLiteral("focused") || mode == QStringLiteral("balanced") || mode == QStringLiteral("discovery")) {
+        return mode;
+    }
+    return QStringLiteral("balanced");
+}
+
+QString radioProviderDisplayName(const QString& id) {
+    const QString key = id.trimmed().toLower();
+    if (key == QStringLiteral("listenbrainz")) return QStringLiteral("ListenBrainz");
+    if (key == QStringLiteral("deezer")) return QStringLiteral("Deezer");
+    if (key == QStringLiteral("lastfm")) return QStringLiteral("Last.fm");
+    if (key == QStringLiteral("youtube_automix") || key == QStringLiteral("youtube_music")) return QStringLiteral("YouTube Music");
+    if (key == QStringLiteral("local")) return QStringLiteral("Local");
+    return id.trimmed();
+}
+
+QString radioProvidersSummaryText(const QVariantList& providers) {
+    QStringList names;
+    QSet<QString> seen;
+    for (const QVariant& v : providers) {
+        QString raw;
+        if (v.canConvert<QString>()) {
+            raw = v.toString().trimmed();
+        } else if (v.canConvert<QVariantMap>()) {
+            raw = v.toMap().value(QStringLiteral("id")).toString().trimmed();
+        }
+        if (raw.isEmpty()) continue;
+        const QString key = raw.toLower();
+        if (seen.contains(key)) continue;
+        seen.insert(key);
+        const QString display = radioProviderDisplayName(raw);
+        if (!display.isEmpty()) names.append(display);
+    }
+    return names.join(QStringLiteral(", "));
+}
+
 // UI Milestone 18: canonical comparison form for the keyless identity fallback.
 // NFC normalizes composed/decomposed accents; trim + casefold + simplified make case and
 // whitespace insignificant. Diacritics are deliberately preserved (not stripped) so distinct
@@ -1401,7 +1439,7 @@ void AudioController::startContextTracks(const QVariantList& tracks, int startIn
     activateTrack(m_contextTracks.at(m_playOrder.at(m_orderCursor)));
 }
 
-void AudioController::startRadioQueue(const QVariantMap& seed, const QString& seedLabel, const QVariantList& initialTracks, const QString& sessionId) {
+void AudioController::startRadioQueue(const QVariantMap& seed, const QString& seedLabel, const QVariantList& initialTracks, const QString& sessionId, const QString& mode, const QVariantList& providers, bool degraded, const QString& warning) {
     if (initialTracks.isEmpty()) {
         return;
     }
@@ -1409,12 +1447,53 @@ void AudioController::startRadioQueue(const QVariantMap& seed, const QString& se
     m_radioSeed = seed;
     m_radioSeedLabel = seedLabel.trimmed().isEmpty() ? QStringLiteral("Auto-Radio") : seedLabel.trimmed();
     m_radioSessionId = sessionId.trimmed();
+    m_radioMode = normalizeRadioModeValue(mode);
+    m_radioProvidersSummary = radioProvidersSummaryText(providers);
+    m_radioDegraded = degraded;
+    m_radioWarning = warning.trimmed();
+    m_radioFeedbackSentForCurrent = false;
     m_radioRefillInFlight = false;
     m_pendingRadioRefillReqId.clear();
     emit radioStateChanged();
 
     startContextTracks(initialTracks, 0, false);
     m_queueKind = QStringLiteral("radio");
+}
+
+void AudioController::setRadioMode(const QString& mode) {
+    const QString requested = mode.trimmed().toLower();
+    if (requested != QStringLiteral("focused") && requested != QStringLiteral("balanced") && requested != QStringLiteral("discovery")) {
+        return;
+    }
+    if (m_radioMode != requested) {
+        m_radioMode = requested;
+        emit radioStateChanged();
+    }
+    if (m_radioActive && m_coreBridge != nullptr && m_coreBridge->coreConnected()) {
+        QVariantMap req;
+        if (!m_radioSessionId.isEmpty()) {
+            req.insert(QStringLiteral("session_id"), m_radioSessionId);
+        }
+        req.insert(QStringLiteral("mode"), m_radioMode);
+        m_coreBridge->callAsyncParams(QStringLiteral("radio.setMode"), req);
+    }
+}
+
+void AudioController::maybeSendRadioFeedback(const QString& action) {
+    if (!m_radioActive || m_radioFeedbackSentForCurrent || !hasCurrentTrack()) {
+        return;
+    }
+    if (m_radioSessionId.isEmpty() || m_coreBridge == nullptr || !m_coreBridge->coreConnected()) {
+        return;
+    }
+    m_radioFeedbackSentForCurrent = true;
+    QVariantMap params;
+    params.insert(QStringLiteral("session_id"), m_radioSessionId);
+    params.insert(QStringLiteral("artist_mbid"), m_currentTrack.value(QStringLiteral("artist_mbid")).toString());
+    params.insert(QStringLiteral("artist_name"), m_currentTrack.value(QStringLiteral("artist_name")).toString());
+    params.insert(QStringLiteral("recording_mbid"), m_currentTrack.value(QStringLiteral("recording_mbid")).toString());
+    params.insert(QStringLiteral("action"), action);
+    m_coreBridge->callAsyncParams(QStringLiteral("radio.feedback"), params);
 }
 
 void AudioController::appendRadioTracks(const QVariantList& moreTracks) {
@@ -1445,11 +1524,18 @@ void AudioController::appendRadioTracks(const QVariantList& moreTracks) {
 void AudioController::stopRadio() {
     m_radioRefillInFlight = false;
     m_pendingRadioRefillReqId.clear();
-    if (m_radioActive || !m_radioSeedLabel.isEmpty() || !m_radioSessionId.isEmpty() || !m_radioSeed.isEmpty()) {
+    m_radioFeedbackSentForCurrent = false;
+    if (m_radioActive || !m_radioSeedLabel.isEmpty() || !m_radioSessionId.isEmpty() || !m_radioSeed.isEmpty()
+        || !m_radioProvidersSummary.isEmpty() || !m_radioWarning.isEmpty() || m_radioDegraded
+        || m_radioMode != QStringLiteral("balanced")) {
         m_radioActive = false;
         m_radioSeedLabel.clear();
         m_radioSessionId.clear();
         m_radioSeed.clear();
+        m_radioMode = QStringLiteral("balanced");
+        m_radioProvidersSummary.clear();
+        m_radioDegraded = false;
+        m_radioWarning.clear();
         emit radioStateChanged();
     }
 }
@@ -1842,6 +1928,13 @@ void AudioController::next() {
             emit partyTransportRequested(QStringLiteral("next"), m_positionMs);
         }
         return;
+    }
+    if (m_radioActive && hasCurrentTrack() && !m_radioFeedbackSentForCurrent && (m_audioFramesReceived || m_positionMs > 0)) {
+        const qint64 dur = durationMs();
+        const qint64 earlyThreshold = dur > 0 ? std::min<qint64>(20000, dur / 4) : 20000;
+        if (m_positionMs < earlyThreshold) {
+            maybeSendRadioFeedback(QStringLiteral("skip_early"));
+        }
     }
     cancelCrossfade();
     advanceNext(false);
@@ -3726,6 +3819,12 @@ void AudioController::stopAtSleepBoundary(bool endOfAlbum) {
 }
 
 void AudioController::advanceNext(bool autoAdvance) {
+    if (autoAdvance && m_radioActive && hasCurrentTrack() && !m_radioFeedbackSentForCurrent) {
+        const qint64 dur = durationMs();
+        if (dur > 0 && m_positionMs * 4 >= dur * 3) {
+            maybeSendRadioFeedback(QStringLiteral("completed"));
+        }
+    }
     if (autoAdvance && m_sleepTimerEndOfTrack) {
         stopAtSleepBoundary(false);
         return;
@@ -4551,6 +4650,9 @@ void AudioController::maybeRequestRadioRefill() {
         }
         req.insert(QStringLiteral("exclude_track_keys"), excludeList);
         req.insert(QStringLiteral("count"), 12);
+        if (!m_radioMode.isEmpty()) {
+            req.insert(QStringLiteral("mode"), m_radioMode);
+        }
         m_pendingRadioRefillReqId = m_coreBridge->callAsyncParams(QStringLiteral("radio.nextBatch"), req);
     }
 }
@@ -4853,6 +4955,9 @@ void AudioController::setOpeningCandidate(bool opening) {
 }
 
 void AudioController::emitCurrentTrackChanged() {
+    // UI Milestone 94: each new radio track gets a fresh early-skip/completion
+    // feedback slot.
+    m_radioFeedbackSentForCurrent = false;
     // UI Milestone 18: every currentTrackChanged emission also bumps the monotonic revision so
     // QML bindings that read currentTrackRevision are re-evaluated on playback transitions.
     ++m_currentTrackRevision;
@@ -5081,6 +5186,33 @@ void AudioController::onCoreCallCompleted(const QString& requestId, const QStrin
         const QString nextSessionId = batch.value(QStringLiteral("session_id")).toString().trimmed();
         if (!nextSessionId.isEmpty()) {
             m_radioSessionId = nextSessionId;
+        }
+        bool metaChanged = false;
+        // Mode is user-owned local state (setRadioQueue/setRadioMode); a stale
+        // in-flight refill response must never overwrite a newer mode switch.
+        if (batch.contains(QStringLiteral("degraded"))) {
+            const bool degraded = batch.value(QStringLiteral("degraded")).toBool();
+            if (degraded != m_radioDegraded) {
+                m_radioDegraded = degraded;
+                metaChanged = true;
+            }
+        }
+        if (batch.contains(QStringLiteral("warning"))) {
+            const QString warning = batch.value(QStringLiteral("warning")).toString().trimmed();
+            if (warning != m_radioWarning) {
+                m_radioWarning = warning;
+                metaChanged = true;
+            }
+        }
+        if (batch.contains(QStringLiteral("providers_used"))) {
+            const QString summary = radioProvidersSummaryText(batch.value(QStringLiteral("providers_used")).toList());
+            if (!summary.isEmpty() && summary != m_radioProvidersSummary) {
+                m_radioProvidersSummary = summary;
+                metaChanged = true;
+            }
+        }
+        if (metaChanged) {
+            emit radioStateChanged();
         }
         appendRadioTracks(batch.value(QStringLiteral("tracks")).toList());
     }

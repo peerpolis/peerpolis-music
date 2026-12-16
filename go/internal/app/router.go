@@ -946,6 +946,8 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 			_ = r.Emit(eventType, payload)
 		},
 	})
+	hashtagStore := library.NewHashtagStore(db)
+	trackSourceCache := library.NewTrackSourceCache(db)
 	radioGen := metadata.NewRadioGenerator(metadata.RadioOptions{
 		ListenBrainz:  aggregator.ListenBrainzClient(),
 		MusicBrainz:   aggregator.MusicBrainzClient(),
@@ -959,6 +961,11 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 			}
 			return r.cfg.OfflineMode && strings.TrimSpace(r.cfg.Endpoints.ListenBrainz) == ""
 		},
+		Settings:       func() config.MetadataSettings { return settingsStore.Get().Metadata },
+		Enrichers:      metadata.NewEnricherSuite(endpoints, httpClient, metaCache),
+		Secrets:        scrobbleSecrets,
+		Hashtags:       hashtagStore,
+		YouTubeAutomix: &radioYouTubeAutomixSource{client: daemonClient, cache: trackSourceCache},
 	})
 
 	activeDownloads := r.activeDownloads
@@ -1214,7 +1221,6 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 
 	r.applyEffectiveNetworkPolicy(settingsStore, netTracker, streamResolver, aggregator)
 
-	trackSourceCache := library.NewTrackSourceCache(db)
 	streamResolver.SetTrackSourceCache(trackSourceCache)
 	streamResolver.SetAlbumTracksLookup(func(lookupCtx context.Context, albumMBID, artistName, albumTitle string) []metadata.TrackMeta {
 		if strings.TrimSpace(albumMBID) == "" || aggregator == nil {
@@ -1237,7 +1243,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 	r.netTracker = netTracker
 	r.db = db
 	r.libraryStore = libStore
-	r.hashtagStore = library.NewHashtagStore(db)
+	r.hashtagStore = hashtagStore
 	r.searchHistoryStore = searchHistoryStore
 	r.audioPrefsStore = audioPrefsStore
 	r.replayGainIndexer = library.NewReplayGainIndexer(audioPrefsStore, offlineStore, mirrorStore, library.NewFFmpegLoudnessProbe())
@@ -2238,6 +2244,10 @@ func (r *Router) Call(ctx context.Context, method string, reqJSON []byte) []byte
 			return r.handleRadioStart(callCtx, radioGen, reqJSON)
 		case "radio.nextBatch":
 			return r.handleRadioNextBatch(callCtx, radioGen, reqJSON)
+		case "radio.setMode":
+			return r.handleRadioSetMode(callCtx, radioGen, reqJSON)
+		case "radio.feedback":
+			return r.handleRadioFeedback(callCtx, radioGen, reqJSON)
 		case "stats.summary":
 			return r.handleStatsSummary(callCtx, libStore, reqJSON)
 		case "identity.pairing.create":

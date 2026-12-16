@@ -1094,6 +1094,8 @@ Rectangle {
 
             // Subtle Auto-Radio badge (with quick stop button)
             Rectangle {
+                id: playerRadioBadge
+                objectName: "playerRadioBadge"
                 visible: playerBar.hasCtrl && audioController.radioActive
                 implicitHeight: 22
                 implicitWidth: radioBadgeRow.implicitWidth + 12
@@ -1101,6 +1103,30 @@ Rectangle {
                 color: Theme.tintColor(Theme.accent, 0.22)
                 border.color: Theme.accent
                 border.width: 1
+                Accessible.role: Accessible.StaticText
+                Accessible.name: qsTr("Auto-Radio: %1").arg(playerBar.hasCtrl && audioController.radioSeedLabel.length > 0 ? audioController.radioSeedLabel : qsTr("Radio"))
+                Accessible.description: {
+                    var parts = []
+                    if (playerBar.hasCtrl) {
+                        if (audioController.radioMode.length > 0) parts.push(qsTr("Mode: %1").arg(audioController.radioMode))
+                        if (audioController.radioProvidersSummary.length > 0) parts.push(qsTr("via %1").arg(audioController.radioProvidersSummary))
+                        if (audioController.radioDegraded) parts.push(qsTr("Degraded"))
+                        if (audioController.radioWarning.length > 0) parts.push(audioController.radioWarning)
+                    }
+                    return parts.join(" • ")
+                }
+                HoverToolTip {
+                    text: {
+                        var parts = [qsTr("Auto-Radio")]
+                        if (playerBar.hasCtrl) {
+                            if (audioController.radioMode.length > 0) parts.push(qsTr("Mode: %1").arg(audioController.radioMode))
+                            if (audioController.radioProvidersSummary.length > 0) parts.push(qsTr("via %1").arg(audioController.radioProvidersSummary))
+                            if (audioController.radioDegraded) parts.push(qsTr("Degraded"))
+                            if (audioController.radioWarning.length > 0) parts.push(audioController.radioWarning)
+                        }
+                        return parts.join(" • ")
+                    }
+                }
 
                 RowLayout {
                     id: radioBadgeRow
@@ -1130,9 +1156,15 @@ Rectangle {
                         color: Theme.textSecondary
 
                         MouseArea {
+                            objectName: "playerRadioStopButton"
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
+                            Accessible.name: qsTr("Stop radio")
+                            Accessible.description: qsTr("Stops Auto-Radio and leaves the current queue untouched.")
                             onClicked: if (playerBar.hasCtrl) audioController.stopRadio()
+                            HoverToolTip {
+                                text: qsTr("Stop auto-radio")
+                            }
                         }
                     }
                 }

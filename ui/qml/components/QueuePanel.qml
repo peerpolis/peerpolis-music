@@ -143,6 +143,160 @@ ScrollView {
         width: queuePanel.availableWidth
         spacing: Theme.spaceMd
 
+        // UI M94: Active Auto-Radio context, provider attribution and mode selector.
+        Rectangle {
+            visible: queuePanel.hasCtrl && audioController.radioActive
+            Layout.fillWidth: true
+            implicitHeight: radioHeaderCol.implicitHeight + Theme.spaceSm * 2
+            radius: Theme.radiusSm
+            color: Theme.bgElevated
+            border.color: Theme.accent
+            border.width: 1
+
+            ColumnLayout {
+                id: radioHeaderCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceSm
+                spacing: Theme.spaceXs
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceXs
+
+                    Icon {
+                        name: "radio_button_checked"
+                        size: Theme.iconXs
+                        color: Theme.accent
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: queuePanel.hasCtrl && audioController.radioSeedLabel.length > 0
+                            ? audioController.radioSeedLabel
+                            : qsTr("Auto-Radio")
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSm
+                        font.bold: true
+                        elide: Text.ElideRight
+                    }
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    visible: queuePanel.hasCtrl && audioController.radioProvidersSummary.length > 0
+                    text: visible ? qsTr("via %1").arg(audioController.radioProvidersSummary) : ""
+                    color: Theme.textMuted
+                    font.pixelSize: 10
+                    elide: Text.ElideRight
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    visible: queuePanel.hasCtrl && audioController.radioDegraded
+                    text: {
+                        if (!queuePanel.hasCtrl) return ""
+                        if (audioController.radioWarning.length > 0) return audioController.radioWarning
+                        return qsTr("Radio is using a local fallback.")
+                    }
+                    color: Theme.statusWarning
+                    font.pixelSize: 10
+                    wrapMode: Text.Wrap
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceXs
+
+                    Button {
+                        objectName: "queueRadioModeFocused"
+                        Layout.fillWidth: true
+                        text: qsTr("Focused")
+                        Accessible.name: qsTr("Focused radio mode")
+                        Accessible.description: qsTr("Stay close to the seed artist and top neighbors.")
+                        onClicked: if (queuePanel.hasCtrl) audioController.setRadioMode("focused")
+                        background: Rectangle {
+                            radius: Theme.radiusPill
+                            color: queuePanel.hasCtrl && audioController.radioMode === "focused"
+                                ? Theme.tintColor(Theme.accent, 0.25)
+                                : (parent.hovered ? Theme.bgHover : "transparent")
+                            border.color: queuePanel.hasCtrl && audioController.radioMode === "focused" ? Theme.accent : Theme.borderSubtle
+                            border.width: 1
+                        }
+                        contentItem: RowLayout {
+                            spacing: 4
+                            Icon { name: "radio_button_checked"; size: Theme.iconXs; color: Theme.textPrimary }
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Focused")
+                                color: Theme.textPrimary
+                                font.pixelSize: 10
+                                elide: Text.ElideRight
+                            }
+                        }
+                        HoverToolTip { text: qsTr("Stay close to the seed artist and top neighbors") }
+                    }
+
+                    Button {
+                        objectName: "queueRadioModeBalanced"
+                        Layout.fillWidth: true
+                        text: qsTr("Balanced")
+                        Accessible.name: qsTr("Balanced radio mode")
+                        Accessible.description: qsTr("Mix seed neighbors with second-hop artists.")
+                        onClicked: if (queuePanel.hasCtrl) audioController.setRadioMode("balanced")
+                        background: Rectangle {
+                            radius: Theme.radiusPill
+                            color: queuePanel.hasCtrl && audioController.radioMode === "balanced"
+                                ? Theme.tintColor(Theme.accent, 0.25)
+                                : (parent.hovered ? Theme.bgHover : "transparent")
+                            border.color: queuePanel.hasCtrl && audioController.radioMode === "balanced" ? Theme.accent : Theme.borderSubtle
+                            border.width: 1
+                        }
+                        contentItem: RowLayout {
+                            spacing: 4
+                            Icon { name: "radio_button_checked"; size: Theme.iconXs; color: Theme.textPrimary }
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Balanced")
+                                color: Theme.textPrimary
+                                font.pixelSize: 10
+                                elide: Text.ElideRight
+                            }
+                        }
+                        HoverToolTip { text: qsTr("Mix seed neighbors with second-hop artists") }
+                    }
+
+                    Button {
+                        objectName: "queueRadioModeDiscovery"
+                        Layout.fillWidth: true
+                        text: qsTr("Discovery")
+                        Accessible.name: qsTr("Discovery radio mode")
+                        Accessible.description: qsTr("Explore wider second-hop artists for more variety.")
+                        onClicked: if (queuePanel.hasCtrl) audioController.setRadioMode("discovery")
+                        background: Rectangle {
+                            radius: Theme.radiusPill
+                            color: queuePanel.hasCtrl && audioController.radioMode === "discovery"
+                                ? Theme.tintColor(Theme.accent, 0.25)
+                                : (parent.hovered ? Theme.bgHover : "transparent")
+                            border.color: queuePanel.hasCtrl && audioController.radioMode === "discovery" ? Theme.accent : Theme.borderSubtle
+                            border.width: 1
+                        }
+                        contentItem: RowLayout {
+                            spacing: 4
+                            Icon { name: "radio_button_checked"; size: Theme.iconXs; color: Theme.textPrimary }
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Discovery")
+                                color: Theme.textPrimary
+                                font.pixelSize: 10
+                                elide: Text.ElideRight
+                            }
+                        }
+                        HoverToolTip { text: qsTr("Explore wider second-hop artists for more variety") }
+                    }
+                }
+            }
+        }
+
         // Now Playing section
         ColumnLayout {
             visible: queuePanel.hasCtrl && audioController.hasCurrentTrack

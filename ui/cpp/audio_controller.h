@@ -214,9 +214,13 @@ class AudioController : public QObject {
     Q_PROPERTY(QString lyricsErrorCode READ lyricsErrorCode NOTIFY lyricsChanged)
     Q_PROPERTY(QString lyricsErrorMessage READ lyricsErrorMessage NOTIFY lyricsChanged)
 
-    // UI Milestone 7: Auto-Radio Queue Mode
+    // UI Milestone 7/94: Auto-Radio Queue Mode, mode/provenance/degradation metadata.
     Q_PROPERTY(bool radioActive READ radioActive NOTIFY radioStateChanged)
     Q_PROPERTY(QString radioSeedLabel READ radioSeedLabel NOTIFY radioStateChanged)
+    Q_PROPERTY(QString radioMode READ radioMode NOTIFY radioStateChanged)
+    Q_PROPERTY(QString radioProvidersSummary READ radioProvidersSummary NOTIFY radioStateChanged)
+    Q_PROPERTY(bool radioDegraded READ radioDegraded NOTIFY radioStateChanged)
+    Q_PROPERTY(QString radioWarning READ radioWarning NOTIFY radioStateChanged)
 
     // UI Milestone 9: Group Listening Parties (Soft Drift-Corrected Sync)
     Q_PROPERTY(bool partyModeActive READ partyModeActive NOTIFY partyStateChanged)
@@ -387,6 +391,10 @@ public:
 
     bool radioActive() const { return m_radioActive; }
     QString radioSeedLabel() const { return m_radioSeedLabel; }
+    QString radioMode() const { return m_radioMode; }
+    QString radioProvidersSummary() const { return m_radioProvidersSummary; }
+    bool radioDegraded() const { return m_radioDegraded; }
+    QString radioWarning() const { return m_radioWarning; }
 
     bool partyModeActive() const { return m_partyModeActive; }
     bool partyIsHost() const { return m_partyIsHost; }
@@ -551,10 +559,11 @@ public:
     Q_INVOKABLE void cancelSourceResolve();
     Q_INVOKABLE void selectStreamCandidate(const QVariantMap& candidate, const QVariantMap& targetTrack = QVariantMap());
 
-    // UI Milestone 7: Auto-Radio queue controls
-    Q_INVOKABLE void startRadioQueue(const QVariantMap& seed, const QString& seedLabel, const QVariantList& initialTracks, const QString& sessionId = QString());
+    // UI Milestone 7/94: Auto-Radio queue controls
+    Q_INVOKABLE void startRadioQueue(const QVariantMap& seed, const QString& seedLabel, const QVariantList& initialTracks, const QString& sessionId = QString(), const QString& mode = QString(), const QVariantList& providers = QVariantList(), bool degraded = false, const QString& warning = QString());
     Q_INVOKABLE void appendRadioTracks(const QVariantList& moreTracks);
     Q_INVOKABLE void stopRadio();
+    Q_INVOKABLE void setRadioMode(const QString& mode);
 
     // UI Milestone 9: Group Listening Parties drift-corrected sync hooks
     Q_INVOKABLE void setPartyMode(bool active, bool isHost = false);
@@ -682,6 +691,7 @@ private:
     void checkScrobbleThreshold();
     void sendScrobbleNowPlaying();
     void maybeRequestRadioRefill();
+    void maybeSendRadioFeedback(const QString& action);
     QStringList collectRecentRadioTrackKeys() const;
 
     void updateCrossfadeForPosition(qint64 posMs);
@@ -1057,6 +1067,11 @@ private:
     QString m_radioSeedLabel;
     QString m_radioSessionId;
     QVariantMap m_radioSeed;
+    QString m_radioMode{QStringLiteral("balanced")};
+    QString m_radioProvidersSummary;
+    bool m_radioDegraded{false};
+    QString m_radioWarning;
+    bool m_radioFeedbackSentForCurrent{false};
     bool m_radioRefillInFlight{false};
     QString m_pendingRadioRefillReqId;
 

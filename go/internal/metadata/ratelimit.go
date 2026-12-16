@@ -41,6 +41,7 @@ type RequestOptions struct {
 	ETag         string
 	LastModified string
 	Accept       string
+	Headers      map[string]string
 }
 
 // HTTPResponse holds the fetched payload and validator headers.
@@ -61,7 +62,24 @@ type HTTPStatusError struct {
 }
 
 func (e *HTTPStatusError) Error() string {
-	return fmt.Sprintf("http %d from %s", e.StatusCode, e.URL)
+	return fmt.Sprintf("http %d from %s", e.StatusCode, redactRawURLForError(e.URL))
+}
+
+// redactRawURLForError strips query strings and user-info from a URL string so
+// API keys or tokens embedded in query parameters never leak into errors/logs.
+func redactRawURLForError(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		if idx := strings.IndexAny(raw, "?#"); idx >= 0 {
+			return raw[:idx]
+		}
+		return raw
+	}
+	return redactURLForError(u)
 }
 
 type hostLimiter struct {
@@ -99,11 +117,14 @@ func NewRateLimitedHTTPClient(version string, httpClient *http.Client) *RateLimi
 		now:         time.Now,
 		sleep:       sleepContext,
 		hostIntervals: map[string]time.Duration{
-			"musicbrainz.org":      MusicBrainzMinInterval,
-			"coverartarchive.org":  100 * time.Millisecond,
-			"api.listenbrainz.org": 150 * time.Millisecond,
-			"lrclib.net":           100 * time.Millisecond,
-			"api.acoustid.org":     AcoustIDMinInterval,
+			"musicbrainz.org":           MusicBrainzMinInterval,
+			"coverartarchive.org":       100 * time.Millisecond,
+			"api.listenbrainz.org":      150 * time.Millisecond,
+			"labs.api.listenbrainz.org": 200 * time.Millisecond,
+			"api.deezer.com":            150 * time.Millisecond,
+			"ws.audioscrobbler.com":     250 * time.Millisecond,
+			"lrclib.net":                100 * time.Millisecond,
+			"api.acoustid.org":          AcoustIDMinInterval,
 		},
 		limiters: make(map[string]*hostLimiter),
 	}
@@ -141,8 +162,9 @@ func (c *RateLimitedHTTPClient) Get(ctx context.Context, rawURL string, opts Req
 	}
 	parsedURL, err := url.Parse(rawURL)
 	if err != nil {
-		return nil, fmt.Errorf("parse url %q: %w", rawURL, err)
+		return nil, fmt.Errorf("parse url %q: %w", redactRawURLForError(rawURL), err)
 	}
+	safeURL := redactURLForError(parsedURL)
 
 	c.mu.Lock()
 	maxRetries := c.maxRetries
@@ -157,7 +179,7 @@ func (c *RateLimitedHTTPClient) Get(ctx context.Context, rawURL string, opts Req
 
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 		if err != nil {
-			return nil, fmt.Errorf("create request %q: %w", rawURL, err)
+			return nil, fmt.Errorf("create request %q: %w", safeURL, err)
 		}
 		req.Header.Set("User-Agent", c.userAgent)
 		if strings.TrimSpace(opts.Accept) != "" {
@@ -171,13 +193,18 @@ func (c *RateLimitedHTTPClient) Get(ctx context.Context, rawURL string, opts Req
 		if strings.TrimSpace(opts.LastModified) != "" {
 			req.Header.Set("If-Modified-Since", opts.LastModified)
 		}
+		for k, v := range opts.Headers {
+			if strings.TrimSpace(k) != "" {
+				req.Header.Set(k, v)
+			}
+		}
 
 		resp, err := c.httpClient.Do(req)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			lastErr = fmt.Errorf("http get %q: %w", rawURL, err)
+			lastErr = fmt.Errorf("http get %q: %w", safeURL, err)
 			if attempt < maxRetries {
 				if sleepErr := c.sleepFor(ctx, backoffDuration(baseBackoff, attempt)); sleepErr != nil {
 					return nil, sleepErr
@@ -193,7 +220,7 @@ func (c *RateLimitedHTTPClient) Get(ctx context.Context, rawURL string, opts Req
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			return nil, fmt.Errorf("read response body %q: %w", rawURL, readErr)
+			return nil, fmt.Errorf("read response body %q: %w", safeURL, readErr)
 		}
 
 		if resp.StatusCode == http.StatusNotModified {
@@ -218,7 +245,7 @@ func (c *RateLimitedHTTPClient) Get(ctx context.Context, rawURL string, opts Req
 
 		statusErr := &HTTPStatusError{
 			StatusCode: resp.StatusCode,
-			URL:        rawURL,
+			URL:        safeURL,
 			Body:       strings.TrimSpace(string(body)),
 		}
 		if (resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable) && attempt < maxRetries {

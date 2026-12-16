@@ -662,7 +662,7 @@ func fetchCachedJSON(
 	}
 
 	if err := json.Unmarshal(resp.Body, out); err != nil {
-		return fmt.Errorf("decode %s response from %s: %w", provider, reqURL, err)
+		return fmt.Errorf("decode %s response from %s: %w", provider, redactRawURLForError(reqURL), err)
 	}
 
 	if cache != nil {

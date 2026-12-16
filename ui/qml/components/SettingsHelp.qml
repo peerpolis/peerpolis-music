@@ -421,7 +421,7 @@ QtObject {
             text: qsTr("Fetch high-resolution cover art from Cover Art Archive.")
         },
         "metadata.listenbrainz_enabled": {
-            text: qsTr("Use ListenBrainz for popular tracks and similar artists.")
+            text: qsTr("Use ListenBrainz for popular tracks, similar artists, Artist Similarity and Auto-Radio.")
         },
         "metadata.lrclib_enabled": {
             text: qsTr("Fetch time-synced and plain lyrics from LRCLIB.")
@@ -460,13 +460,13 @@ QtObject {
             text: qsTr("Fanart.tv API key.")
         },
         "metadata.lastfm_enabled": {
-            text: qsTr("Extra biographies and popularity from Last.fm.")
+            text: qsTr("Extra biographies and similar artists from Last.fm, also used to enrich Auto-Radio when an API key is configured.")
         },
         "metadata.lastfm_api_key": {
-            text: qsTr("Last.fm API key for metadata.")
+            text: qsTr("Last.fm API key for metadata and Auto-Radio similarity.")
         },
         "metadata.deezer_enabled": {
-            text: qsTr("Fast search suggestions and artist portraits.")
+            text: qsTr("Fast search suggestions, artist portraits and Auto-Radio tracks from Deezer's public catalog (no API key). Enabled by default; disable it to stop sending public artist names to api.deezer.com.")
         },
         "action.save_metadata": {
             text: qsTr("Save the provider switches and keys.")

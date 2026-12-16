@@ -251,8 +251,8 @@ func TestRouterMilestone1CatalogSettingsAndCacheEndToEnd(t *testing.T) {
 			_, _ = w.Write([]byte(`{"id":"art-1","name":"Daft Punk","country":"FR","release-groups":[{"id":"rg-1","title":"Discovery","primary-type":"Album","first-release-date":"2001-03-12"}]}`))
 		case "/lb/1/popularity/top-recordings-for-artist/art-1":
 			_, _ = w.Write([]byte(`[{"recording_mbid":"rec-1","recording_name":"One More Time","release_group_mbid":"rg-1","release_name":"Discovery","length":320000}]`))
-		case "/lb/1/similarity/artist/art-1":
-			_, _ = w.Write([]byte(`[{"artist_mbid":"art-2","name":"Justice","score":0.95}]`))
+		case "/lb/similar-artists/json":
+			_, _ = w.Write([]byte(`[{"artist_mbid":"art-2","name":"Justice","score":9500,"reference_mbid":"art-1"}]`))
 		case "/mb/release-group/rg-1":
 			_, _ = w.Write([]byte(`{"id":"rg-1","title":"Discovery","primary-type":"Album","first-release-date":"2001-03-12","artist-credit":[{"name":"Daft Punk","artist":{"id":"art-1","name":"Daft Punk"}}],"releases":[{"id":"rel-1","status":"Official","date":"2001-03-12"}]}`))
 		case "/mb/release/rel-1":

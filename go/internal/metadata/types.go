@@ -25,29 +25,31 @@ const (
 
 // Endpoints holds injectable provider base URLs so tests run 100% offline.
 type Endpoints struct {
-	MusicBrainz     string `json:"musicbrainz,omitempty"`
-	CoverArtArchive string `json:"coverartarchive,omitempty"`
-	ListenBrainz    string `json:"listenbrainz,omitempty"`
-	LRCLIB          string `json:"lrclib,omitempty"`
-	TheAudioDB      string `json:"theaudiodb,omitempty"`
-	FanartTV        string `json:"fanarttv,omitempty"`
-	LastFM          string `json:"lastfm,omitempty"`
-	Deezer          string `json:"deezer,omitempty"`
-	AcoustID        string `json:"acoustid,omitempty"`
+	MusicBrainz      string `json:"musicbrainz,omitempty"`
+	CoverArtArchive  string `json:"coverartarchive,omitempty"`
+	ListenBrainz     string `json:"listenbrainz,omitempty"`
+	ListenBrainzLabs string `json:"listenbrainz_labs,omitempty"`
+	LRCLIB           string `json:"lrclib,omitempty"`
+	TheAudioDB       string `json:"theaudiodb,omitempty"`
+	FanartTV         string `json:"fanarttv,omitempty"`
+	LastFM           string `json:"lastfm,omitempty"`
+	Deezer           string `json:"deezer,omitempty"`
+	AcoustID         string `json:"acoustid,omitempty"`
 }
 
 // DefaultEndpoints returns the canonical public API endpoints.
 func DefaultEndpoints() Endpoints {
 	return Endpoints{
-		MusicBrainz:     "https://musicbrainz.org/ws/2",
-		CoverArtArchive: "https://coverartarchive.org",
-		ListenBrainz:    "https://api.listenbrainz.org",
-		LRCLIB:          "https://lrclib.net/api",
-		TheAudioDB:      "https://www.theaudiodb.com/api/v1/json",
-		FanartTV:        "https://webservice.fanart.tv/v3/music",
-		LastFM:          "https://ws.audioscrobbler.com/2.0",
-		Deezer:          "https://api.deezer.com",
-		AcoustID:        "https://api.acoustid.org/v2/lookup",
+		MusicBrainz:      "https://musicbrainz.org/ws/2",
+		CoverArtArchive:  "https://coverartarchive.org",
+		ListenBrainz:     "https://api.listenbrainz.org",
+		ListenBrainzLabs: "https://labs.api.listenbrainz.org",
+		LRCLIB:           "https://lrclib.net/api",
+		TheAudioDB:       "https://www.theaudiodb.com/api/v1/json",
+		FanartTV:         "https://webservice.fanart.tv/v3/music",
+		LastFM:           "https://ws.audioscrobbler.com/2.0",
+		Deezer:           "https://api.deezer.com",
+		AcoustID:         "https://api.acoustid.org/v2/lookup",
 	}
 }
 
@@ -62,6 +64,17 @@ func (e Endpoints) MergeDefaults() Endpoints {
 	}
 	if e.ListenBrainz == "" {
 		e.ListenBrainz = def.ListenBrainz
+	}
+	if e.ListenBrainzLabs == "" {
+		// When a caller overrides only the ListenBrainz base URL (tests or a
+		// local proxy), default the Labs dataset host to the same override so
+		// it never silently escapes to the public host; canonical production
+		// configuration still resolves to labs.api.listenbrainz.org.
+		if e.ListenBrainz != def.ListenBrainz {
+			e.ListenBrainzLabs = e.ListenBrainz
+		} else {
+			e.ListenBrainzLabs = def.ListenBrainzLabs
+		}
 	}
 	if e.LRCLIB == "" {
 		e.LRCLIB = def.LRCLIB
@@ -82,6 +95,21 @@ func (e Endpoints) MergeDefaults() Endpoints {
 		e.AcoustID = def.AcoustID
 	}
 	return e
+}
+
+// ScoredSimilarArtist is a provider-scored related artist candidate used by the
+// statistical Auto-Radio graph walk (UI M94).
+type ScoredSimilarArtist struct {
+	MBID     string
+	DeezerID int64
+	Name     string
+	Score    float64 // normalized 0..1 where available
+}
+
+// ScoredSimilarTrack is a provider-scored track candidate used by Auto-Radio.
+type ScoredSimilarTrack struct {
+	Track TrackMeta
+	Score float64 // normalized 0..1
 }
 
 // ArtistSummary is a compact artist card representation for search, shelves, and related artists.
@@ -136,6 +164,7 @@ type AlbumMeta struct {
 // TrackMeta is the canonical track / recording model.
 type TrackMeta struct {
 	RecordingMBID    string `json:"recording_mbid"`
+	YouTubeVideoID   string `json:"youtube_video_id,omitempty"`
 	ISRC             string `json:"isrc,omitempty"`
 	Title            string `json:"title"`
 	ArtistMBID       string `json:"artist_mbid,omitempty"`

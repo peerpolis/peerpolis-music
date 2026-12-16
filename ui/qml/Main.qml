@@ -2154,13 +2154,24 @@ Timer {
                 }
             } else if (requestId === root.reqRadioStartId && method === "radio.start") {
                 root.reqRadioStartId = ""
-                if (root.hasCtrl && data && data.tracks && data.tracks.length > 0) {
+                var radioTracks = (data && data.tracks) ? data.tracks : []
+                var radioWarning = (data && data.warning) ? String(data.warning) : ""
+                if (root.hasCtrl && radioTracks.length > 0) {
                     audioController.startRadioQueue(
                         data.seed || ({}),
                         data.seed_label || qsTr("Auto-Radio"),
-                        data.tracks,
-                        data.session_id || ""
+                        radioTracks,
+                        data.session_id || "",
+                        data.mode || "balanced",
+                        data.providers_used || [],
+                        !!data.degraded,
+                        radioWarning
                     )
+                }
+                if (radioWarning.length > 0) {
+                    ToastService.show(radioWarning, radioTracks.length > 0 ? "warning" : "error", "radio-start")
+                } else if (radioTracks.length === 0) {
+                    ToastService.show(qsTr("No radio tracks found for this seed."), "warning", "radio-start")
                 }
             }
         }

@@ -112,6 +112,23 @@ func (c *Client) ResolveYouTubePlaylist(ctx context.Context, req *pbv1.ResolveYo
 	return resp, nil
 }
 
+// GetYouTubeAutomix resolves the Core M45 YouTube Music RDAMVM automix queue
+// for a seed video. Read-only: never starts a download or opens a stream.
+func (c *Client) GetYouTubeAutomix(ctx context.Context, req *pbv1.GetYouTubeAutomixRequest) (*pbv1.GetYouTubeAutomixResponse, error) {
+	svc, err := c.activeService()
+	if err != nil {
+		return nil, err
+	}
+	if req == nil {
+		req = &pbv1.GetYouTubeAutomixRequest{}
+	}
+	resp, err := svc.GetYouTubeAutomix(ctx, req)
+	if err != nil {
+		return nil, c.youtubeError(err)
+	}
+	return resp, nil
+}
+
 func (c *Client) GetYouTubeAlbum(ctx context.Context, req *pbv1.GetYouTubeAlbumRequest) (*pbv1.GetYouTubeAlbumResponse, error) {
 	svc, err := c.activeService()
 	if err != nil {

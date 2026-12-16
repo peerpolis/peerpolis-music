@@ -6,6 +6,71 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.130.0] - 2026-12-16
+
+### Milestone
+
+- [UI M94 — Statistical Auto-Radio Overhaul & YouTube Music Automix Provider](SPEC.md#ui-milestone-94-statistical-auto-radio-overhaul--youtube-music-automix-provider)
+
+### Added
+
+- Real MetaBrainz Labs similarity for ListenBrainz (`/similar-artists/json` and
+  `/similar-recordings/json` with plural `artist_mbids`/`recording_mbids`,
+  normalized raw scores, live `algorithm` fallback and 24 h working-algorithm
+  cache), fixing the defunct `/1/similarity/artist/` route for Auto-Radio and
+  Artist Similarity.
+- Multi-provider statistical radio fusion: ListenBrainz Labs similar recordings
+  and artists, optional authenticated ListenBrainz LB Radio (token only in the
+  `Authorization` header, never cached), Deezer public radio/related/top tracks
+  (no API key), Last.fm similar tracks/artists/top tracks, and Core M45 YouTube
+  Music `RDAMVM` automix via the new proto mirror pin (`GetYouTubeAutomix`,
+  preserving `youtube_video_id` for exact playback).
+- Bounded 2-hop graph-walk radio sessions with deterministic scoring (mode hop
+  decay, provider consensus boost, availability tie-break), artist cooldown and
+  per-batch caps, base-title dedupe, 30-play history with >24 h relaxation, and
+  infinite refill expansion (≤4 s / ≤6 provider calls per refill).
+- New `radio.setMode` (`focused`/`balanced`/`discovery`) and in-memory
+  `radio.feedback` (`skip_early`/`completed`/`liked`/`thumbs_down`) commands,
+  with additive `mode`, `providers_used`, `degraded_reason` fields on radio
+  batches.
+- Tag-coherent offline/provider-outage fallback through the UI M80
+  `HashtagStore` (`offline_tag_radio` / `providers_unavailable_tag_fallback`)
+  and honest `no_similar_tracks` degradation instead of unrelated liked songs.
+- `PlayerBar` radio badge/stop tooltip & accessibility, `QueuePanel` radio header
+  with provider attribution, degraded warning and mode segmented control, and
+  `Main.qml` warning/empty-track toast feedback; new schema-v2 HintRegistry
+  entries and Settings help copy for ListenBrainz/Deezer/Last.fm enrichment.
+- C++ `AudioController` exposes `radioMode`, `radioProvidersSummary`,
+  `radioDegraded`, `radioWarning`, `setRadioMode()`, early-skip and natural
+  completion feedback hooks.
+
+### Changed
+
+- `DeezerEnabled` now defaults to `true` for fresh installs (public metadata,
+  no API key); a persisted `deezer_enabled: false` setting remains respected.
+- HTTP errors and radio warnings redact query secrets/API keys and tokens; the
+  rate limiter adds host intervals for Labs, Deezer and Last.fm and supports
+  custom `RequestOptions` headers.
+- Local FTS5 radio matching filters to verified normalized/featured artist
+  matches, eliminating unrelated substring hits.
+
+### Verification
+
+- `TestM94ListenBrainzUsesLabsSimilarEndpointsWithAlgorithmFallback`,
+  `TestM94RadioTrackSeedUsesSimilarRecordingsAndMultiProviderFusion`,
+  `TestM94RadioGraphWalkRefillsBeyondFirstHopAndAppliesFeedback`,
+  `TestM94RadioOfflineUsesHashtagCoherenceAndNeverDumpsRandomLikedSongs`,
+  `TestM94RadioYouTubeAutomixProviderGatesAndPreservesVideoID`,
+  `TestM94RadioSecretRedaction`,
+  `TestM94RadioLocalSearchFiltersUnrelatedArtists`,
+  `TestM94DefaultSettingsEnableDeezerButRespectPersistedFalse`,
+  `TestM94RadioCommandsModeFeedbackAndDegradedFields`,
+  `TestM94ResolverPrefersExplicitYouTubeVideoID`,
+  `TestAudioController::m94RadioMetadataModeAndEarlySkipFeedback`, offscreen
+  `m94_ui`, `audio_controller`, `m24_ui`, `m24_1_ui`, `m76_ui`, `m87_ui`,
+  `m93_ui`, `m80_ui`, `CGO_ENABLED=0`, `-race`, `make proto-check`,
+  `make version-check`, `make release-check`, `make verify`.
+
 ## [0.129.3] - 2026-12-16
 
 ### Fixed

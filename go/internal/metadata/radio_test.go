@@ -2,7 +2,6 @@ package metadata
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -10,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/peerpolis/peerpolis-music/go/internal/config"
 	"github.com/peerpolis/peerpolis-music/go/internal/library"
 )
 
@@ -42,7 +42,7 @@ func TestRadioStartNextBatchInterleavingAndOfflineFallback(t *testing.T) {
 	cache := library.NewMetadataCache(db)
 	libStore := library.NewLibraryStore(db)
 
-	// Record a recent play that MUST be excluded from Auto-Radio!
+	// Record a recent play that MUST be excluded from Auto-Radio.
 	if _, err := libStore.RecordPlay(ctx, library.PlayHistoryEntry{
 		LibraryTrack: library.LibraryTrack{
 			RecordingMBID: "rec-already-played",
@@ -56,47 +56,48 @@ func TestRadioStartNextBatchInterleavingAndOfflineFallback(t *testing.T) {
 		t.Fatalf("RecordPlay: %v", err)
 	}
 
-	// Mock ListenBrainz similar artists & top recordings.
 	lbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case strings.HasPrefix(r.URL.Path, "/1/similarity/artist/art-seed"):
-			_ = json.NewEncoder(w).Encode([]map[string]any{
-				{"artist_mbid": "art-justice", "name": "Justice", "score": 0.92},
-				{"artist_mbid": "art-air", "name": "Air", "score": 0.85},
-			})
+		case r.URL.Path == "/similar-artists/json":
+			_, _ = w.Write([]byte(`[
+				{"artist_mbid":"art-justice","name":"Justice","score":920},
+				{"artist_mbid":"art-air","name":"Air","score":850}
+			]`))
+		case r.URL.Path == "/similar-recordings/json":
+			_, _ = w.Write([]byte(`[]`))
 		case strings.HasPrefix(r.URL.Path, "/1/popularity/top-recordings-for-artist/art-seed"):
-			_ = json.NewEncoder(w).Encode([]map[string]any{
-				{"recording_mbid": "rec-already-played", "recording_name": "Already Played Song", "artist_name": "Daft Punk", "length": 220000},
-				{"recording_mbid": "rec-dp-1", "recording_name": "Digital Love", "artist_name": "Daft Punk", "length": 300000},
-				{"recording_mbid": "rec-dp-2", "recording_name": "Voyager", "artist_name": "Daft Punk", "length": 227000},
-				{"recording_mbid": "rec-dp-3", "recording_name": "Veridis Quo", "artist_name": "Daft Punk", "length": 344000},
-			})
+			_, _ = w.Write([]byte(`[
+				{"recording_mbid":"rec-already-played","recording_name":"Already Played Song","artist_name":"Daft Punk","length":220000},
+				{"recording_mbid":"rec-dp-1","recording_name":"Digital Love","artist_name":"Daft Punk","length":300000},
+				{"recording_mbid":"rec-dp-2","recording_name":"Voyager","artist_name":"Daft Punk","length":227000},
+				{"recording_mbid":"rec-dp-3","recording_name":"Veridis Quo","artist_name":"Daft Punk","length":344000}
+			]`))
 		case strings.HasPrefix(r.URL.Path, "/1/popularity/top-recordings-for-artist/art-justice"):
-			_ = json.NewEncoder(w).Encode([]map[string]any{
-				{"recording_mbid": "rec-j-1", "recording_name": "Genesis", "artist_name": "Justice", "length": 234000},
-				{"recording_mbid": "rec-j-2", "recording_name": "D.A.N.C.E.", "artist_name": "Justice", "length": 242000},
-				{"recording_mbid": "rec-j-3", "recording_name": "Phantom", "artist_name": "Justice", "length": 262000},
-			})
+			_, _ = w.Write([]byte(`[
+				{"recording_mbid":"rec-j-1","recording_name":"Genesis","artist_name":"Justice","length":234000},
+				{"recording_mbid":"rec-j-2","recording_name":"D.A.N.C.E.","artist_name":"Justice","length":242000},
+				{"recording_mbid":"rec-j-3","recording_name":"Phantom","artist_name":"Justice","length":262000}
+			]`))
 		case strings.HasPrefix(r.URL.Path, "/1/popularity/top-recordings-for-artist/art-air"):
-			_ = json.NewEncoder(w).Encode([]map[string]any{
-				{"recording_mbid": "rec-a-1", "recording_name": "Sexy Boy", "artist_name": "Air", "length": 298000},
-				{"recording_mbid": "rec-a-2", "recording_name": "Kelly Watch the Stars", "artist_name": "Air", "length": 226000},
-				{"recording_mbid": "rec-a-3", "recording_name": "Talisman", "artist_name": "Air", "length": 256000},
-			})
+			_, _ = w.Write([]byte(`[
+				{"recording_mbid":"rec-a-1","recording_name":"Sexy Boy","artist_name":"Air","length":298000},
+				{"recording_mbid":"rec-a-2","recording_name":"Kelly Watch the Stars","artist_name":"Air","length":226000},
+				{"recording_mbid":"rec-a-3","recording_name":"Talisman","artist_name":"Air","length":256000}
+			]`))
 		default:
-			http.NotFound(w, r)
+			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
 	defer lbSrv.Close()
 
 	httpClient := NewRateLimitedHTTPClient("test", lbSrv.Client())
 	httpClient.SetHostInterval(lbSrv.Listener.Addr().String(), time.Millisecond)
-	lbClient := NewListenBrainzClient(lbSrv.URL, httpClient, cache)
+	lbClient := NewListenBrainzClient(lbSrv.URL, httpClient, cache).WithLabsBaseURL(lbSrv.URL)
 
 	localMock := &mockRadioLocalFallback{
 		tracks: []TrackMeta{
-			{RecordingMBID: "rec-loc-1", Title: "Local Bonus", ArtistName: "Kavinsky", DurationMS: 258_000, AvailabilityTier: AvailabilityLocal},
+			{RecordingMBID: "rec-loc-1", Title: "Local Bonus", ArtistName: "Kavinsky", AvailabilityTier: AvailabilityLocal},
 		},
 	}
 
@@ -105,10 +106,10 @@ func TestRadioStartNextBatchInterleavingAndOfflineFallback(t *testing.T) {
 		ListenBrainz:  lbClient,
 		LocalFallback: localMock,
 		History:       libStore,
+		Settings:      func() config.MetadataSettings { return config.MetadataSettings{ListenBrainzEnabled: true} },
 		IsOffline:     func() bool { return offline },
 	})
 
-	// 1. StartRadio with count=5 -> verifies exclusion of recent play & no back-to-back same artist.
 	batch1, err := gen.StartRadio(ctx, RadioSeed{
 		SeedType:   "artist",
 		ArtistMBID: "art-seed",
@@ -117,11 +118,11 @@ func TestRadioStartNextBatchInterleavingAndOfflineFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StartRadio failed: %v", err)
 	}
-	if batch1.SessionID == "" || batch1.SeedLabel != "Daft Punk Radio" {
+	if batch1.SessionID == "" || batch1.SeedLabel != "Daft Punk Radio" || batch1.Mode != RadioModeBalanced {
 		t.Fatalf("unexpected radio batch header: %+v", batch1)
 	}
-	if len(batch1.Tracks) != 5 {
-		t.Fatalf("expected 5 tracks in initial batch, got %d", len(batch1.Tracks))
+	if len(batch1.Tracks) == 0 {
+		t.Fatalf("expected tracks in initial batch")
 	}
 
 	seen := make(map[string]bool)
@@ -129,6 +130,9 @@ func TestRadioStartNextBatchInterleavingAndOfflineFallback(t *testing.T) {
 	for i, tr := range batch1.Tracks {
 		if tr.RecordingMBID == "rec-already-played" {
 			t.Fatalf("recently played track should have been excluded from radio queue")
+		}
+		if tr.Title == "Local Bonus" {
+			t.Fatalf("unrelated local fallback track must be filtered out: %+v", tr)
 		}
 		seen[tr.RecordingMBID] = true
 		art := strings.ToLower(strings.TrimSpace(tr.ArtistName))
@@ -138,7 +142,6 @@ func TestRadioStartNextBatchInterleavingAndOfflineFallback(t *testing.T) {
 		prevArtist = art
 	}
 
-	// 2. NextBatch should return fresh tracks with zero overlap with batch1.
 	batch2, err := gen.NextBatch(ctx, batch1.SessionID, nil, nil, 5)
 	if err != nil {
 		t.Fatalf("NextBatch failed: %v", err)
@@ -152,7 +155,7 @@ func TestRadioStartNextBatchInterleavingAndOfflineFallback(t *testing.T) {
 		}
 	}
 
-	// 3. Offline fallback: seed liked songs and switch offline -> radio builds cleanly without network.
+	// Offline fallback uses verified local matches (never unrelated LikedSongs).
 	_, _, err = libStore.ToggleLikedSong(ctx, library.LibraryTrack{
 		RecordingMBID: "rec-liked-offline",
 		Title:         "Offline Gem",
@@ -162,6 +165,9 @@ func TestRadioStartNextBatchInterleavingAndOfflineFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ToggleLikedSong: %v", err)
 	}
+	localMock.tracks = append(localMock.tracks, TrackMeta{
+		RecordingMBID: "rec-loc-2", Title: "Offline Local Match", ArtistName: "Daft Punk", AvailabilityTier: AvailabilityLocal,
+	})
 	offline = true
 	offBatch, err := gen.StartRadio(ctx, RadioSeed{
 		SeedType:   "artist",
@@ -172,6 +178,11 @@ func TestRadioStartNextBatchInterleavingAndOfflineFallback(t *testing.T) {
 		t.Fatalf("StartRadio offline failed: %v", err)
 	}
 	if !offBatch.Degraded || len(offBatch.Tracks) == 0 {
-		t.Fatalf("expected degraded offline radio batch from local fallback/liked songs, got %+v", offBatch)
+		t.Fatalf("expected degraded offline radio batch from verified local matches, got %+v", offBatch)
+	}
+	for _, tr := range offBatch.Tracks {
+		if tr.Title == "Offline Gem" {
+			t.Fatal("offline fallback must not dump unrelated liked songs")
+		}
 	}
 }

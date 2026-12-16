@@ -510,6 +510,10 @@ class StubAudioController : public QObject {
     Q_PROPERTY(bool canGoPrevious MEMBER canGoPrevious NOTIFY propertyChanged)
     Q_PROPERTY(bool radioActive MEMBER radioActive NOTIFY propertyChanged)
     Q_PROPERTY(QString radioSeedLabel MEMBER radioSeedLabel NOTIFY propertyChanged)
+    Q_PROPERTY(QString radioMode MEMBER radioMode NOTIFY propertyChanged)
+    Q_PROPERTY(QString radioProvidersSummary MEMBER radioProvidersSummary NOTIFY propertyChanged)
+    Q_PROPERTY(bool radioDegraded MEMBER radioDegraded NOTIFY propertyChanged)
+    Q_PROPERTY(QString radioWarning MEMBER radioWarning NOTIFY propertyChanged)
     Q_PROPERTY(bool partyModeActive MEMBER partyModeActive NOTIFY propertyChanged)
     Q_PROPERTY(bool partyIsHost MEMBER partyIsHost NOTIFY propertyChanged)
     Q_PROPERTY(bool partySyncInProgress MEMBER partySyncInProgress NOTIFY propertyChanged)
@@ -871,7 +875,46 @@ public:
     Q_INVOKABLE void applyPartyTrack(const QVariant&, const QVariant&, bool, qint64, int) {}
     Q_INVOKABLE void clearPartyMode() {}
     Q_INVOKABLE void setPartyMode(bool, bool) {}
-    Q_INVOKABLE void startRadioQueue(const QVariant&, const QString&, const QVariant&, const QString&) {}
+    Q_INVOKABLE void startRadioQueue(const QVariant& seed, const QString& seedLabel, const QVariant& tracks,
+                                     const QString& sessionId, const QString& mode = QString(),
+                                     const QVariantList& providers = QVariantList(), bool degraded = false,
+                                     const QString& warning = QString()) {
+        Q_UNUSED(seed);
+        Q_UNUSED(tracks);
+        Q_UNUSED(sessionId);
+        ++radioStartCalls;
+        radioActive = true;
+        radioSeedLabel = seedLabel;
+        radioMode = mode.trimmed().isEmpty() ? QStringLiteral("balanced") : mode.trimmed().toLower();
+        QStringList names;
+        for (const QVariant& v : providers) {
+            const QString raw = v.toString().trimmed();
+            if (raw.isEmpty()) continue;
+            const QString key = raw.toLower();
+            if (key == QStringLiteral("listenbrainz")) names.append(QStringLiteral("ListenBrainz"));
+            else if (key == QStringLiteral("deezer")) names.append(QStringLiteral("Deezer"));
+            else if (key == QStringLiteral("lastfm")) names.append(QStringLiteral("Last.fm"));
+            else if (key == QStringLiteral("youtube_automix")) names.append(QStringLiteral("YouTube Music"));
+            else if (key == QStringLiteral("local")) names.append(QStringLiteral("Local"));
+            else names.append(raw);
+        }
+        radioProvidersSummary = names.join(QStringLiteral(", "));
+        radioDegraded = degraded;
+        radioWarning = warning;
+        lastRadioMode = radioMode;
+        lastRadioProviders = providers;
+        lastRadioDegraded = degraded;
+        lastRadioWarning = warning;
+        emit propertyChanged();
+    }
+    Q_INVOKABLE void setRadioMode(const QString& mode) {
+        if (radioMode != mode) {
+            radioMode = mode;
+            lastRadioMode = mode;
+            ++setRadioModeCalls;
+            emit propertyChanged();
+        }
+    }
     Q_INVOKABLE void syncToPartyState(bool, qint64, int) {}
     Q_INVOKABLE void seekRelativeMs(qint64 deltaMs) {
         ++seekRelativeCalls;
@@ -966,7 +1009,16 @@ public:
     }
     Q_INVOKABLE void toggleShuffle() {}
     Q_INVOKABLE void cycleRepeatMode() {}
-    Q_INVOKABLE void stopRadio() {}
+    Q_INVOKABLE void stopRadio() {
+        ++stopRadioCalls;
+        radioActive = false;
+        radioSeedLabel.clear();
+        radioMode = QStringLiteral("balanced");
+        radioProvidersSummary.clear();
+        radioDegraded = false;
+        radioWarning.clear();
+        emit propertyChanged();
+    }
     Q_INVOKABLE void selectAudioDevice(const QString&) {}
     Q_INVOKABLE void setAudioBackendPreference(const QString&) {}
     Q_INVOKABLE void setCrossfadeSec(double) {}
@@ -1072,6 +1124,17 @@ public:
     bool canGoPrevious = false;
     bool radioActive = false;
     QString radioSeedLabel;
+    QString radioMode = QStringLiteral("balanced");
+    QString radioProvidersSummary;
+    bool radioDegraded = false;
+    QString radioWarning;
+    QString lastRadioMode;
+    QVariantList lastRadioProviders;
+    bool lastRadioDegraded = false;
+    QString lastRadioWarning;
+    int radioStartCalls = 0;
+    int stopRadioCalls = 0;
+    int setRadioModeCalls = 0;
     bool partyModeActive = false;
     bool partyIsHost = false;
     bool partySyncInProgress = false;

@@ -1622,6 +1622,32 @@ set_target_properties(test_m93_ui PROPERTIES
 
 add_test(NAME m93_ui COMMAND test_m93_ui)
 
+# UI Milestone 94: Auto-Radio badge/stop tooltip, QueuePanel radio header &
+# mode switcher, and Main radio.start metadata/toast handling.
+qt_add_executable(test_m94_ui
+    test_m94_ui.cpp
+    stub_core_bridge.h
+    test_keyboard_harness.h
+    fake_desktop_integration.h
+)
+
+target_compile_options(test_m94_ui PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(test_m94_ui PRIVATE
+    peerpolis_music_ui
+    peerpolis_music_uiplugin
+    Qt6::Test
+)
+
+set_target_properties(test_m94_ui PROPERTIES
+    BUILD_RPATH "${MUSICCORE_LIB_DIR}"
+)
+
+add_test(NAME m94_ui COMMAND test_m94_ui)
+
 # UI Milestone 66.1: both transports in the picker, Chromecast selection order.
 qt_add_executable(test_m66_1_ui
     test_m66_1_ui.cpp

@@ -93,7 +93,7 @@ func NewAggregator(opts AggregatorOptions) *MetadataAggregator {
 		artwork:               opts.Artwork,
 		http:                  httpClient,
 		mb:                    NewMusicBrainzClient(endpoints.MusicBrainz, endpoints.CoverArtArchive, httpClient, opts.Cache),
-		lb:                    NewListenBrainzClient(endpoints.ListenBrainz, httpClient, opts.Cache),
+		lb:                    NewListenBrainzClient(endpoints.ListenBrainz, httpClient, opts.Cache).WithLabsBaseURL(endpoints.ListenBrainzLabs),
 		lrc:                   NewLRCLIBClient(endpoints.LRCLIB, httpClient, opts.Cache),
 		enrichers:             NewEnricherSuite(endpoints, httpClient, opts.Cache),
 		localFallback:         fb,

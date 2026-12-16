@@ -277,6 +277,7 @@ type RadioStartRequest struct {
 	ArtistMBID string              `json:"artist_mbid,omitempty"`
 	ArtistName string              `json:"artist_name,omitempty"`
 	Count      int                 `json:"count,omitempty"`
+	Mode       string              `json:"mode,omitempty"`
 }
 
 type RadioNextBatchRequest struct {
@@ -287,6 +288,20 @@ type RadioNextBatchRequest struct {
 	ArtistName       string              `json:"artist_name,omitempty"`
 	ExcludeTrackKeys []string            `json:"exclude_track_keys,omitempty"`
 	Count            int                 `json:"count,omitempty"`
+	Mode             string              `json:"mode,omitempty"`
+}
+
+type RadioSetModeRequest struct {
+	SessionID string `json:"session_id"`
+	Mode      string `json:"mode"`
+}
+
+type RadioFeedbackBodyRequest struct {
+	SessionID     string `json:"session_id"`
+	ArtistMBID    string `json:"artist_mbid,omitempty"`
+	ArtistName    string `json:"artist_name,omitempty"`
+	RecordingMBID string `json:"recording_mbid,omitempty"`
+	Action        string `json:"action"`
 }
 
 type StatsSummaryRequest struct {
@@ -920,7 +935,7 @@ func (r *Router) handleRadioStart(ctx context.Context, radio *metadata.RadioGene
 		Track:      req.Track,
 		ArtistMBID: req.ArtistMBID,
 		ArtistName: req.ArtistName,
-	}, req.Count)
+	}, req.Count, req.Mode)
 	if err != nil {
 		return EncodeError(fmt.Errorf("radio.start: %w", err))
 	}
@@ -944,11 +959,57 @@ func (r *Router) handleRadioNextBatch(ctx context.Context, radio *metadata.Radio
 			ArtistName: req.ArtistName,
 		}
 	}
-	batch, err := radio.NextBatch(ctx, req.SessionID, seedOverride, req.ExcludeTrackKeys, req.Count)
+	batch, err := radio.NextBatch(ctx, req.SessionID, seedOverride, req.ExcludeTrackKeys, req.Count, req.Mode)
 	if err != nil {
 		return EncodeError(fmt.Errorf("radio.nextBatch: %w", err))
 	}
 	return EncodeOK(batch)
+}
+
+func (r *Router) handleRadioSetMode(ctx context.Context, radio *metadata.RadioGenerator, reqJSON []byte) []byte {
+	if radio == nil {
+		return EncodeError(errors.New("radio generator is not initialized"))
+	}
+	var req RadioSetModeRequest
+	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
+		return EncodeError(fmt.Errorf("invalid radio.setMode request: %w", err))
+	}
+	if strings.TrimSpace(req.SessionID) == "" || strings.TrimSpace(req.Mode) == "" {
+		return EncodeError(fmt.Errorf("radio.setMode: %w: session_id and mode are required", metadata.ErrInvalidRadioInput))
+	}
+	mode, err := radio.SetMode(ctx, req.SessionID, req.Mode)
+	if err != nil {
+		return EncodeError(fmt.Errorf("radio.setMode: %w", err))
+	}
+	return EncodeOK(map[string]any{
+		"session_id": strings.TrimSpace(req.SessionID),
+		"mode":       mode,
+	})
+}
+
+func (r *Router) handleRadioFeedback(ctx context.Context, radio *metadata.RadioGenerator, reqJSON []byte) []byte {
+	if radio == nil {
+		return EncodeError(errors.New("radio generator is not initialized"))
+	}
+	var req RadioFeedbackBodyRequest
+	if err := json.Unmarshal(bytes.TrimSpace(reqJSON), &req); err != nil {
+		return EncodeError(fmt.Errorf("invalid radio.feedback request: %w", err))
+	}
+	weight, err := radio.Feedback(ctx, metadata.RadioFeedbackRequest{
+		SessionID:     req.SessionID,
+		ArtistMBID:    req.ArtistMBID,
+		ArtistName:    req.ArtistName,
+		RecordingMBID: req.RecordingMBID,
+		Action:        req.Action,
+	})
+	if err != nil {
+		return EncodeError(fmt.Errorf("radio.feedback: %w", err))
+	}
+	return EncodeOK(map[string]any{
+		"session_id":    strings.TrimSpace(req.SessionID),
+		"artist_weight": weight,
+		"action":        strings.ToLower(strings.TrimSpace(req.Action)),
+	})
 }
 
 func (r *Router) handleStatsSummary(ctx context.Context, libStore *library.LibraryStore, reqJSON []byte) []byte {

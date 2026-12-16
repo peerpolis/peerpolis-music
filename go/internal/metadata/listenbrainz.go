@@ -20,21 +20,49 @@ const (
 // ListenBrainzClient queries ListenBrainz public endpoints for artist popularity,
 // similar artists, and community fresh releases discovery shelves.
 type ListenBrainzClient struct {
-	baseURL string
-	http    *RateLimitedHTTPClient
-	cache   *library.MetadataCache
+	baseURL     string
+	labsBaseURL string
+	http        *RateLimitedHTTPClient
+	cache       *library.MetadataCache
 }
 
 // NewListenBrainzClient creates a ListenBrainz client with injectable base URL.
 func NewListenBrainzClient(baseURL string, httpClient *RateLimitedHTTPClient, cache *library.MetadataCache) *ListenBrainzClient {
+	def := DefaultEndpoints()
 	if strings.TrimSpace(baseURL) == "" {
-		baseURL = DefaultEndpoints().ListenBrainz
+		baseURL = def.ListenBrainz
+	}
+	labs := def.ListenBrainzLabs
+	if strings.TrimRight(strings.TrimSpace(baseURL), "/") != def.ListenBrainz {
+		// Callers overriding only the ListenBrainz base (tests/local proxy) get
+		// the Labs dataset host on the same override by default.
+		labs = baseURL
 	}
 	return &ListenBrainzClient{
-		baseURL: strings.TrimRight(baseURL, "/"),
-		http:    httpClient,
-		cache:   cache,
+		baseURL:     strings.TrimRight(baseURL, "/"),
+		labsBaseURL: strings.TrimRight(labs, "/"),
+		http:        httpClient,
+		cache:       cache,
 	}
+}
+
+// WithLabsBaseURL overrides the MetaBrainz Labs dataset host used for
+// statistical similarity (UI M94). It returns the receiver for chaining.
+func (l *ListenBrainzClient) WithLabsBaseURL(raw string) *ListenBrainzClient {
+	if l == nil {
+		return l
+	}
+	if trimmed := strings.TrimRight(strings.TrimSpace(raw), "/"); trimmed != "" {
+		l.labsBaseURL = trimmed
+	}
+	return l
+}
+
+func (l *ListenBrainzClient) labsBase() string {
+	if l != nil && strings.TrimSpace(l.labsBaseURL) != "" {
+		return strings.TrimRight(strings.TrimSpace(l.labsBaseURL), "/")
+	}
+	return DefaultEndpoints().ListenBrainzLabs
 }
 
 // GetArtistPopularTracks fetches the top recordings for an artist MBID.
@@ -98,58 +126,19 @@ func (l *ListenBrainzClient) GetArtistPopularTracks(ctx context.Context, artistM
 	return out, nil
 }
 
-// GetSimilarArtists fetches related artists anchored by MBID from ListenBrainz.
+// GetSimilarArtists fetches related artists anchored by MBID from the
+// MetaBrainz Labs similar-artists dataset (UI M94). The old
+// /1/similarity/artist/{mbid} route does not exist in production.
 func (l *ListenBrainzClient) GetSimilarArtists(ctx context.Context, artistMBID string, limit int) ([]ArtistSummary, error) {
-	id := strings.TrimSpace(artistMBID)
-	if id == "" {
-		return nil, errors.New("artist mbid must not be empty")
-	}
-	if limit <= 0 {
-		limit = 10
-	}
-
-	reqURL := fmt.Sprintf("%s/1/similarity/artist/%s", l.baseURL, url.PathEscape(id))
-	cacheKey := fmt.Sprintf("lb:artist-similar:%s", id)
-
-	var raw json.RawMessage
-	if err := fetchCachedJSON(ctx, l.http, l.cache, providerListenBrainz, "artist_similar", cacheKey, reqURL, listenBrainzTTL, &raw); err != nil {
+	scored, err := l.GetSimilarArtistsScored(ctx, artistMBID, limit)
+	if err != nil {
 		return nil, err
 	}
-
-	var rows []lbSimilarArtist
-	if err := json.Unmarshal(raw, &rows); err != nil {
-		var wrapped struct {
-			Artists        []lbSimilarArtist `json:"artists"`
-			SimilarArtists []lbSimilarArtist `json:"similar_artists"`
-		}
-		if err2 := json.Unmarshal(raw, &wrapped); err2 != nil {
-			return nil, fmt.Errorf("parse listenbrainz similar artists: %w", err)
-		}
-		if len(wrapped.SimilarArtists) > 0 {
-			rows = wrapped.SimilarArtists
-		} else {
-			rows = wrapped.Artists
-		}
-	}
-
-	out := make([]ArtistSummary, 0, min(limit, len(rows)))
-	seen := make(map[string]struct{}, len(rows))
-	for _, row := range rows {
-		if len(out) >= limit {
-			break
-		}
-		mbid := strings.TrimSpace(row.ArtistMBID)
-		name := strings.TrimSpace(row.Name)
-		if mbid == "" || name == "" || mbid == id {
-			continue
-		}
-		if _, dup := seen[mbid]; dup {
-			continue
-		}
-		seen[mbid] = struct{}{}
+	out := make([]ArtistSummary, 0, len(scored))
+	for _, s := range scored {
 		out = append(out, ArtistSummary{
-			MBID:      mbid,
-			Name:      name,
+			MBID:      s.MBID,
+			Name:      s.Name,
 			AccentHex: DefaultAccentHex,
 		})
 	}

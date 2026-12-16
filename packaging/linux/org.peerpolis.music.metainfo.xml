@@ -34,6 +34,18 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.130.0" date="2026-12-16">
+      <description>
+        <p>
+          Overhauls Auto-Radio with real ListenBrainz Labs similarity and
+          algorithm fallback, Deezer and Last.fm multi-provider fusion, optional
+          Core M45 YouTube Music automix, bounded 2-hop graph-walk refills,
+          session focus modes and feedback, tag-coherent offline fallback, and
+          player/queue provider and degradation status. Deezer public metadata
+          now defaults on for fresh installs.
+        </p>
+      </description>
+    </release>
     <release version="0.129.3" date="2026-12-16">
       <description>
         <p>
