@@ -1,7 +1,7 @@
 # Pinned core contract mirrored by scripts/sync-proto.sh. Do not edit by hand.
-core_repo=../peerpolis
-core_commit=0a5f052ecd9c8d38f4d2b70a72c362b949aead83
-core_commit_subject=feat(core-m44): persist download provenance and zero-copy library seeding
-api_proto_sha256=482ba07fa75b7a796bfa30db633ac3f6d65632c2835b6950c4922437d6a58a00
+core_repo=/home/henrique/Projetos/peerpolis-org/peerpolis
+core_commit=4155a22dcb00e19ebdc829f46f81b53fa6fa57c5
+core_commit_subject=feat(core-m45): add YouTube Music automix RDAMVM RPC
+api_proto_sha256=30018401ffd601c48c5dad507259758e442a9611176e4f9182b4aed5be671b97
 core_proto_sha256=a5c213e03a0dcf18b13fa326968b0d708c6e568fa163530b8216c4f61424e04a
-rpc_count=146
+rpc_count=147
