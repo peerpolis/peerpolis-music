@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/peerpolis/peerpolis-music/go/internal/daemon"
 	"github.com/peerpolis/peerpolis-music/go/internal/library"
 )
 
@@ -12,15 +13,9 @@ import (
 // offline_pins rows whose origin provenance is empty. It matches durable
 // track_source_affinity, download_sessions and connected Core M44 library
 // item provenance, and never fails startup on partial matches.
-func (r *Router) backfillOfflinePinProvenance(ctx context.Context) {
-	if r == nil {
-		return
-	}
-	r.mu.RLock()
-	offlineStore := r.offlineStore
-	daemonClient := r.daemonClient
-	r.mu.RUnlock()
-	if offlineStore == nil {
+func (r *Router) backfillOfflinePinProvenance(ctx context.Context, offlineStore *library.OfflinePinStore,
+	daemonClient *daemon.Client) {
+	if r == nil || offlineStore == nil {
 		return
 	}
 	if ctx == nil {

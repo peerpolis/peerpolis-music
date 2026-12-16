@@ -787,6 +787,8 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 				r.mu.RLock()
 				debridSource := r.debridSource
 				availability := r.availability
+				offlineStore := r.offlineStore
+				daemonClient := r.daemonClient
 				r.mu.RUnlock()
 				if debridSource != nil {
 					debridSource.Notify()
@@ -795,7 +797,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 					if st, ok := payload.(daemon.DaemonStatus); ok {
 						availability.OnDaemonStatus(st)
 						if st.Connected {
-							go r.backfillOfflinePinProvenance(rootCtx)
+							go r.backfillOfflinePinProvenance(rootCtx, offlineStore, daemonClient)
 						}
 					}
 				}
@@ -1295,7 +1297,7 @@ func (r *Router) Start(ctx context.Context) (StartResult, error) {
 		daemonClient.Start(rootCtx)
 		transferWatcher.Start(rootCtx)
 	}
-	r.backfillOfflinePinProvenance(rootCtx)
+	r.backfillOfflinePinProvenance(rootCtx, offlineStore, daemonClient)
 	cloudMgr.Start(rootCtx)
 	sourceMgr.Start(rootCtx)
 	// UI Milestone 75.1: keep this device's offline inventory published to the
