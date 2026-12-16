@@ -8,8 +8,10 @@
 #include <QQmlExpression>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QSet>
 #include <QtTest/QtTest>
 
+#include <algorithm>
 #include <memory>
 
 class SectionForwarder : public QObject {
@@ -150,6 +152,7 @@ private slots:
     void settingsSearchFindsComponentText();
     void rapidSectionClicksKeepLastTarget();
     void desktopIntegrationIsUnderSystem();
+    void settingsBodyOrderMatchesSubmenuOrder();
 };
 
 void TestM72Ui::settingsIndexAndDeepLinks()
@@ -533,6 +536,56 @@ void TestM72Ui::desktopIntegrationIsUnderSystem()
         }
     }
     QVERIFY(found);
+}
+
+void TestM72Ui::settingsBodyOrderMatchesSubmenuOrder()
+{
+    StubCoreBridge bridge;
+    StubAudioController audio;
+    Harness harness;
+    harness.expose(&bridge, &audio);
+    Host host;
+    QVERIFY(host.ready());
+
+    QQuickItem* settings = createItem(harness, host, QStringLiteral("SettingsView"));
+    QVERIFY(settings != nullptr);
+    QTRY_VERIFY(settings->height() > 0);
+    QTest::qWait(80);
+
+    QStringList expected;
+    const QVariantList sections = settings->property("settingsSections").toList();
+    for (const QVariant& value : sections) {
+        expected.append(value.toMap().value(QStringLiteral("id")).toString());
+    }
+    QCOMPARE(expected.size(), 16);
+
+    QList<QQuickItem*> items;
+    collectVisualItems(settings, items);
+    QList<QPair<QString, qreal>> measured;
+    for (QQuickItem* item : items) {
+        const QString name = item->objectName();
+        if (!name.startsWith(QStringLiteral("settingsSection_"))) continue;
+        const QString id = name.mid(QStringLiteral("settingsSection_").length());
+        measured.append({id, item->mapToItem(settings, QPointF(0, 0)).y()});
+    }
+    QCOMPARE(measured.size(), expected.size());
+
+    QSet<QString> seen;
+    for (const auto& entry : measured) {
+        QVERIFY2(!seen.contains(entry.first),
+                 qPrintable(QStringLiteral("duplicate settingsSection_ anchor for %1").arg(entry.first)));
+        seen.insert(entry.first);
+    }
+
+    std::sort(measured.begin(), measured.end(),
+              [](const QPair<QString, qreal>& a, const QPair<QString, qreal>& b) {
+                  return a.second < b.second;
+              });
+    QStringList actual;
+    for (const auto& entry : measured) actual.append(entry.first);
+    QVERIFY2(actual == expected,
+             qPrintable(QStringLiteral("body order [%1] != submenu order [%2]")
+                            .arg(actual.join(QStringLiteral(", ")), expected.join(QStringLiteral(", ")))));
 }
 
 void TestM72Ui::settingsSearchFindsComponentText()

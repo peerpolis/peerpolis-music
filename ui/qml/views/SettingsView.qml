@@ -8781,6 +8781,48 @@ Item {
             }
         }
 
+        Label {
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            text: qsTr("Desktop Integration")
+            objectName: "settingsSection_desktop"
+            color: Theme.textPrimary
+            font.pixelSize: Theme.fontLg
+            font.bold: true
+        }
+
+        DesktopSettingsSection {
+            id: desktopSettingsSection
+            objectName: "desktopSettingsSectionCard"
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceLg
+            Layout.rightMargin: Theme.spaceLg
+            trayAvailable: settingsView.hasDesktopIntegration ? desktopIntegration.trayAvailable : false
+            trayEnabled: settingsView.desktopTrayEnabled
+            closeToTray: settingsView.desktopCloseToTray
+            notificationsEnabled: settingsView.desktopNotificationsEnabled
+            notifyDownloads: settingsView.desktopNotifyDownloads
+            notifyPlaybackErrors: settingsView.desktopNotifyPlaybackErrors
+            notifyUpdates: settingsView.desktopNotifyUpdates
+            notificationTitles: settingsView.desktopNotificationTitles
+            crashReportsEnabled: settingsView.desktopCrashReportsEnabled
+            crashReportAvailable: settingsView.hasDesktopIntegration ? desktopIntegration.crashReportAvailable : false
+            crashReportSummary: settingsView.hasDesktopIntegration ? desktopIntegration.crashReportSummary : ""
+            notificationBackend: settingsView.hasDesktopIntegration ? desktopIntegration.notificationBackend : "none"
+            onSettingChanged: function(key, value) { settingsView.applyDesktopSetting(key, value) }
+            onCrashPreviewRequested: {
+                if (!settingsView.hasDesktopIntegration) return
+                settingsView.crashReportPreviewText = desktopIntegration.previewCrashReport()
+                crashReportDialog.reportText = settingsView.crashReportPreviewText
+                crashReportDialog.reportSummary = desktopIntegration.crashReportSummary
+                crashReportDialog.open()
+            }
+            onCrashDeleteRequested: {
+                if (settingsView.hasDesktopIntegration) desktopIntegration.discardCrashReport()
+            }
+        }
+
         // Keyboard Shortcuts Reference Card
         Rectangle {
             Layout.fillWidth: true
@@ -8979,48 +9021,6 @@ Item {
                     Layout.fillWidth: true
                     helpKey: "action.debug_console"
                 }
-            }
-        }
-
-        Label {
-            Layout.fillWidth: true
-            Layout.leftMargin: Theme.spaceLg
-            Layout.rightMargin: Theme.spaceLg
-            text: qsTr("Desktop Integration")
-            objectName: "settingsSection_desktop"
-            color: Theme.textPrimary
-            font.pixelSize: Theme.fontLg
-            font.bold: true
-        }
-
-        DesktopSettingsSection {
-            id: desktopSettingsSection
-            objectName: "desktopSettingsSectionCard"
-            Layout.fillWidth: true
-            Layout.leftMargin: Theme.spaceLg
-            Layout.rightMargin: Theme.spaceLg
-            trayAvailable: settingsView.hasDesktopIntegration ? desktopIntegration.trayAvailable : false
-            trayEnabled: settingsView.desktopTrayEnabled
-            closeToTray: settingsView.desktopCloseToTray
-            notificationsEnabled: settingsView.desktopNotificationsEnabled
-            notifyDownloads: settingsView.desktopNotifyDownloads
-            notifyPlaybackErrors: settingsView.desktopNotifyPlaybackErrors
-            notifyUpdates: settingsView.desktopNotifyUpdates
-            notificationTitles: settingsView.desktopNotificationTitles
-            crashReportsEnabled: settingsView.desktopCrashReportsEnabled
-            crashReportAvailable: settingsView.hasDesktopIntegration ? desktopIntegration.crashReportAvailable : false
-            crashReportSummary: settingsView.hasDesktopIntegration ? desktopIntegration.crashReportSummary : ""
-            notificationBackend: settingsView.hasDesktopIntegration ? desktopIntegration.notificationBackend : "none"
-            onSettingChanged: function(key, value) { settingsView.applyDesktopSetting(key, value) }
-            onCrashPreviewRequested: {
-                if (!settingsView.hasDesktopIntegration) return
-                settingsView.crashReportPreviewText = desktopIntegration.previewCrashReport()
-                crashReportDialog.reportText = settingsView.crashReportPreviewText
-                crashReportDialog.reportSummary = desktopIntegration.crashReportSummary
-                crashReportDialog.open()
-            }
-            onCrashDeleteRequested: {
-                if (settingsView.hasDesktopIntegration) desktopIntegration.discardCrashReport()
             }
         }
 
