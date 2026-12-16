@@ -34,6 +34,16 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.128.0" date="2026-12-15">
+      <description>
+        <p>
+          Filled Material Symbols variant for active-state icons: a small
+          second bundled FILL=1 subset (favorite, star) rendered through the
+          existing Icon component, so like hearts and rating stars show the
+          filled shape when active instead of relying on accent color alone.
+        </p>
+      </description>
+    </release>
     <release version="0.127.2" date="2026-12-15">
       <description>
         <p>

@@ -6,6 +6,54 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.128.0] - 2026-12-15
+
+### Milestone
+
+- UI Milestone 87.3 — Filled Material Symbols Variant (FILL=1) for
+  Active-State Icons
+  ([SPEC.md §8 UI M87.3](SPEC.md#ui-milestone-873-filled-material-symbols-variant-fill1-for-active-state-icons)).
+
+### Added
+
+- Second bundled static subset `MaterialSymbolsRoundedFilled.ttf` (FILL=1,
+  2,124 bytes, family `Material Symbols Rounded Filled`) built from the same
+  pinned Google variable font for the active-state names whose outline and
+  filled forms differ (`favorite`, `star`), bringing the total font payload
+  to 30,980 bytes (~30.3 KB).
+- Frozen `MaterialCodepoints.fillable` name map, a second `FontLoader` in
+  `IconFont` (`filledReady`/`filledFamily`) and `Icon.filled: bool`, which
+  selects the filled family only for fillable names and falls back to the
+  unfilled family otherwise (missing filled font included).
+- `scripts/regen-icon-font.sh` / `scripts/icon_font_build.py` now rebuild both
+  subsets from the pinned upstream variable font, validate fillable names
+  against the map, and rename the filled family; `PROVENANCE.txt` records the
+  second artifact and the 2026-12-15 human decision.
+
+### Changed
+
+- Like hearts (track row, player bar, Now Playing sheet) and the rating
+  dialog stars render `favorite`/`star` with `filled: <active state>` instead
+  of toggling between two names that share one codepoint — the active state
+  now shows the filled shape in addition to `Theme.accent`; colors,
+  accessibility strings and trigger handlers are unchanged, and the
+  smart-playlist `star` badge stays unfilled.
+
+### Fixed
+
+- None claimed.
+
+### Verification
+
+- New `TestM87Ui::filledVariantIsBundledAndLockstep` (filled family
+  registered under offscreen and distinct from the unfilled family, every
+  fillable name has a glyph in the filled qrc subset and its outline differs
+  from the unfilled form, `Icon.filled` selects the family only for fillable
+  names) plus the full existing `TestM87Ui` suite, `m64_ui`, `m24_ui`,
+  `m24_1_ui`, `m76_ui`, `m22_dialog_ui`, `m23_ui`, `m16_*`, `m15*`,
+  `make proto-check`, `make version-check`, `make release-check`,
+  `make verify`.
+
 ## [0.127.2] - 2026-12-15
 
 ### Milestone
