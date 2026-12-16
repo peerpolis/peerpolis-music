@@ -1434,16 +1434,18 @@ ScrollView {
             Layout.bottomMargin: 0
             spacing: Theme.spaceMd
 
-            RowLayout {
+            Flow {
                 Layout.fillWidth: true
                 spacing: Theme.spaceSm
 
                 Label {
-                    Layout.fillWidth: true
+                    width: Math.min(implicitWidth, parent ? parent.width : implicitWidth)
                     text: qsTr("Your Library")
                     color: Theme.textPrimary
                     font.pixelSize: Theme.fontXl
                     font.bold: true
+                    elide: Text.ElideRight
+                    maximumLineCount: 1
                 }
 
                 // Offline Storage Stats Pill
@@ -1524,6 +1526,12 @@ ScrollView {
                     }
                 }
 
+            }
+
+            Flow {
+                Layout.fillWidth: true
+                spacing: Theme.spaceSm
+
                 // Offline-Only Filter Toggle
                 Button {
                     id: offlineOnlyBtn
@@ -1566,7 +1574,7 @@ ScrollView {
                 ComboBox {
                     id: libraryPinKindFilterBox
                     objectName: "libraryPinKindFilter"
-                    Layout.preferredWidth: 140
+                    width: 140
                     model: [qsTr("All pins"), qsTr("Downloaded"), qsTr("Auto-cache"), qsTr("Prefetch")]
                     Accessible.name: qsTr("Filter library tracks by pin kind")
                     Accessible.description: qsTr("Show only deliberate downloads, auto-cached tracks, or prefetched tracks")
@@ -1703,7 +1711,7 @@ ScrollView {
                     color: Theme.textMuted
                     font.pixelSize: Theme.fontXs
                     wrapMode: Text.Wrap
-                    Layout.maximumWidth: 260
+                    width: Math.min(260, parent ? parent.width : 260)
                     Accessible.name: stateName
                     Accessible.description: stateHint
                     HoverToolTip { text: libraryYouTubeImportNoticeLabel.stateHint }
@@ -1731,6 +1739,7 @@ ScrollView {
 
                     ColumnLayout {
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 0
                         spacing: 1
 
                         Label {
@@ -1817,7 +1826,8 @@ ScrollView {
                 }
             }
 
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
                 spacing: Theme.spaceSm
 
                 Repeater {
@@ -1937,7 +1947,7 @@ ScrollView {
                 onToggleCollapsed: libraryView.toggleSectionCollapsed("liked")
                 onViewAllClicked: libraryView.activeTab = "liked"
 
-                RowLayout {
+                Flow {
                     visible: libraryView.activeTab === "liked"
                     Layout.fillWidth: true
                     spacing: Theme.spaceSm
@@ -1945,8 +1955,7 @@ ScrollView {
                     TextField {
                         id: likedFilterField
                         objectName: "libraryLikedFilterField"
-                        Layout.fillWidth: true
-                        Layout.maximumWidth: 340
+                        width: Math.min(340, Math.max(180, parent ? parent.width : 340))
                         placeholderText: qsTr("Filter liked songs...")
                         Accessible.name: qsTr("Filter liked songs")
                         placeholderTextColor: Theme.textMuted
@@ -2125,6 +2134,7 @@ ScrollView {
                                 id: likedTrackRow
                                 objectName: "libraryLikedTrackRow"
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 rowIndex: likedTrackWrapper.index
                                 trackNumber: likedTrackWrapper.index + 1
                                 title: likedTrackWrapper.title || (likedTrackWrapper.item && likedTrackWrapper.item.title ? String(likedTrackWrapper.item.title) : "")
@@ -2173,6 +2183,7 @@ ScrollView {
                                 readonly property string stateHint: qsTr("Offline copy saved as %1 by peerpolisd; a deliberate download or removal changes this kind.").arg(pinKindName)
                                 readonly property string stateName: qsTr("%1 offline copy").arg(pinKindName)
                                 visible: libraryView.pinKindLabel(libraryView.pinKindOf(likedTrackWrapper.item)).length > 0
+                                    && libraryView.availableWidth >= 560
                                 Layout.alignment: Qt.AlignVCenter
                                 implicitHeight: 20
                                 implicitWidth: likedPinKindLbl.implicitWidth + 12
@@ -2206,7 +2217,7 @@ ScrollView {
                                 readonly property string provKey: libraryView.pinProvenanceOf(likedTrackWrapper.item)
                                 readonly property string stateName: libraryView.pinProvenanceLabel(provKey)
                                 readonly property string stateHint: libraryView.pinProvenanceHint(provKey)
-                                visible: provKey === "mirror"
+                                visible: provKey === "mirror" && libraryView.availableWidth >= 560
                                 Layout.alignment: Qt.AlignVCenter
                                 implicitHeight: 20
                                 implicitWidth: likedProvLbl.implicitWidth + 12
@@ -2425,35 +2436,47 @@ ScrollView {
                 Rectangle {
                     visible: libraryView.selectedPlaylistId.length > 0
                     Layout.fillWidth: true
-                    implicitHeight: plHeaderRow.implicitHeight + Theme.spaceMd * 2
+                    implicitHeight: plHeaderCol.implicitHeight + Theme.spaceMd * 2
                     radius: Theme.radiusMd
                     color: Theme.bgElevated
                     border.color: Theme.borderSubtle
 
-                    RowLayout {
-                        id: plHeaderRow
+                    ColumnLayout {
+                        id: plHeaderCol
                         anchors.fill: parent
                         anchors.margins: Theme.spaceMd
                         spacing: Theme.spaceSm
 
                         ColumnLayout {
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             spacing: 2
 
                             Label {
+                                Layout.fillWidth: true
                                 text: libraryView.selectedPlaylistName
                                 color: Theme.textPrimary
                                 font.pixelSize: Theme.fontLg
                                 font.bold: true
+                                elide: Text.ElideRight
+                                maximumLineCount: 1
                             }
 
                             Label {
+                                Layout.fillWidth: true
                                 visible: libraryView.selectedPlaylistDesc.length > 0
                                 text: libraryView.selectedPlaylistDesc
                                 color: Theme.textSecondary
                                 font.pixelSize: Theme.fontXs
+                                elide: Text.ElideRight
+                                maximumLineCount: 1
                             }
                         }
+
+                        Flow {
+                            id: plHeaderRow
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSm
 
                         Button {
                             id: libraryPlaylistPlayBtn
@@ -2617,6 +2640,7 @@ ScrollView {
                             background: Rectangle { radius: Theme.radiusPill; color: Theme.bgSurface; border.color: Theme.statusError }
                             contentItem: Label { text: parent.text; color: Theme.statusError; font.pixelSize: Theme.fontXs; leftPadding: 10; rightPadding: 10 }
                         }
+                        }
                     }
                 }
 
@@ -2683,6 +2707,7 @@ ScrollView {
                                     ? qsTr("Playlist track %1 by %2, play track").arg(plTrackRow.title).arg(plTrackRow.artistName)
                                     : qsTr("Playlist track %1, play track").arg(plTrackRow.title)
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 rowIndex: plTrackRow.index
                                 trackNumber: plTrackRow.index + 1
                                 title: plTrackRow.title
@@ -2726,6 +2751,7 @@ ScrollView {
                                 readonly property string stateHint: qsTr("Offline copy saved as %1 by peerpolisd; a deliberate download or removal changes this kind.").arg(pinKindName)
                                 readonly property string stateName: qsTr("%1 offline copy").arg(pinKindName)
                                 visible: libraryView.pinKindLabel(libraryView.pinKindOf(plTrackRow.item)).length > 0
+                                    && libraryView.availableWidth >= 560
                                 Layout.alignment: Qt.AlignVCenter
                                 implicitHeight: 20
                                 implicitWidth: playlistPinKindLbl.implicitWidth + 12
@@ -2759,7 +2785,7 @@ ScrollView {
                                 readonly property string provKey: libraryView.pinProvenanceOf(plTrackRow.item)
                                 readonly property string stateName: libraryView.pinProvenanceLabel(provKey)
                                 readonly property string stateHint: libraryView.pinProvenanceHint(provKey)
-                                visible: provKey === "mirror"
+                                visible: provKey === "mirror" && libraryView.availableWidth >= 560
                                 Layout.alignment: Qt.AlignVCenter
                                 implicitHeight: 20
                                 implicitWidth: playlistProvLbl.implicitWidth + 12

@@ -399,7 +399,7 @@ ScrollView {
         // Dynamic Ambient Banner Header
         Rectangle {
             Layout.fillWidth: true
-            implicitHeight: 248
+            implicitHeight: artistHeroGrid.implicitHeight + Theme.spaceLg * 2
             color: Theme.bgElevated
             clip: true
 
@@ -443,13 +443,19 @@ ScrollView {
                 }
             }
 
-            RowLayout {
+            GridLayout {
+                id: artistHeroGrid
                 anchors.fill: parent
                 anchors.margins: Theme.spaceLg
-                spacing: Theme.spaceLg
+                columns: artistView.availableWidth < 560 ? 1 : 2
+                columnSpacing: Theme.spaceLg
+                rowSpacing: Theme.spaceMd
 
                 // Circular Artist Avatar
                 Rectangle {
+                    Layout.preferredWidth: 148
+                    Layout.preferredHeight: 148
+                    Layout.alignment: artistView.availableWidth < 560 ? Qt.AlignHCenter : Qt.AlignVCenter
                     width: 148
                     height: 148
                     radius: 74
@@ -493,6 +499,7 @@ ScrollView {
 
                 ColumnLayout {
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     Layout.alignment: Qt.AlignBottom
                     spacing: Theme.spaceXs
 
@@ -580,8 +587,10 @@ ScrollView {
                         }
                     }
 
-                    RowLayout {
+                    Flow {
                         visible: artistView.hasArtistIdentity
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
                         spacing: Theme.spaceSm
                         Layout.topMargin: Theme.spaceXs
 
@@ -665,8 +674,8 @@ ScrollView {
                         ToolButton {
                             id: artistMoreBtn
                             objectName: "artistMenuButton"
-                            Layout.preferredWidth: 30
-                            Layout.preferredHeight: 30
+                            implicitWidth: 30
+                            implicitHeight: 30
                             onClicked: artistView.openArtistMenu(artistMoreBtn, artistMoreBtn.width, artistMoreBtn.height)
                             background: Rectangle {
                                 radius: Theme.radiusPill

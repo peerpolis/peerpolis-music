@@ -736,23 +736,28 @@ Item {
                         Layout.fillWidth: true
                         Label {
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             text: qsTr("Offline folder: %1").arg(String(transfersView.storage.offline_dir || ""))
                             color: Theme.textSecondary
                             font.pixelSize: 10
                             elide: Text.ElideMiddle
                         }
                         Label {
+                            Layout.minimumWidth: 0
                             text: qsTr("Used %1 • Free %2")
                                 .arg(coreBridge ? coreBridge.formatBytes(Number(transfersView.storage.used_bytes || 0)) : "")
                                 .arg(coreBridge ? coreBridge.formatBytes(Number(transfersView.storage.free_bytes || 0)) : "")
                             color: Theme.textSecondary
                             font.pixelSize: 10
+                            elide: Text.ElideRight
                         }
                         Label {
+                            Layout.minimumWidth: 0
                             visible: Number(transfersView.storage.pins_outside_dir || 0) > 0
                             text: qsTr("%1 files outside the folder").arg(transfersView.storage.pins_outside_dir)
                             color: Theme.statusWarning
                             font.pixelSize: 10
+                            elide: Text.ElideRight
                         }
                     }
                     Label {
@@ -766,7 +771,7 @@ Item {
                 }
             }
 
-            RowLayout {
+            Flow {
                 Layout.fillWidth: true
                 spacing: 6
                 Repeater {
@@ -785,11 +790,10 @@ Item {
                         onClicked: transfersView.switchTab(modelData.id)
                     }
                 }
-                Item { Layout.fillWidth: true }
                 TextField {
                     id: searchField
                     objectName: "downloadsSearch"
-                    Layout.preferredWidth: 200
+                    width: parent ? Math.min(200, parent.width) : 200
                     placeholderText: qsTr("Search transfers…")
                     Accessible.name: qsTr("Search transfers")
                     onTextChanged: {
@@ -800,7 +804,7 @@ Item {
                 ComboBox {
                     id: pinKindFilterBox
                     objectName: "downloadsPinKindFilter"
-                    Layout.preferredWidth: 140
+                    width: 140
                     model: [qsTr("All"), qsTr("Downloaded"), qsTr("Auto-cache"), qsTr("Prefetch")]
                     Accessible.name: qsTr("Filter transfers by pin kind")
                     Accessible.description: qsTr("Show only items saved offline as a deliberate download, an auto-cache, or a prefetch")
@@ -813,7 +817,7 @@ Item {
                 ComboBox {
                     id: sortBox
                     objectName: "downloadsSort"
-                    Layout.preferredWidth: 130
+                    width: 130
                     model: [qsTr("Newest"), qsTr("Oldest"), qsTr("Largest"), qsTr("Smallest"), qsTr("Title")]
                     Accessible.name: qsTr("Sort transfers")
                     onActivated: {
@@ -824,7 +828,7 @@ Item {
                 }
             }
 
-            RowLayout {
+            Flow {
                 Layout.fillWidth: true
                 spacing: 6
                 Button {
@@ -859,7 +863,6 @@ Item {
                     HoverToolTip { text: qsTr("Clear completed and failed discography batches; active batches and files stay") }
                     onClicked: transfersView.clearFinishedDiscographies()
                 }
-                Item { Layout.fillWidth: true }
             }
         }
 

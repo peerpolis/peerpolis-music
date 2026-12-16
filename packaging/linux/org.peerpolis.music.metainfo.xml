@@ -34,6 +34,19 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.131.0" date="2026-12-16">
+      <description>
+        <p>
+          Makes non-maximized and sub-FullHD desktop windows fully usable with
+          both sidebars open: view toolbars and tabs wrap, narrow Album and
+          Artist heroes stack, TrackRow and TopBar adapt to narrow panes, and
+          the shell auto-collapses the left sidebar while narrowing the right
+          drawer. Reorganizes PlayerBar into a non-overflowing two-row desktop
+          layout with an anchored More controls overflow menu below 1120 px
+          while keeping all direct controls visible at 1280 px.
+        </p>
+      </description>
+    </release>
     <release version="0.130.0" date="2026-12-16">
       <description>
         <p>

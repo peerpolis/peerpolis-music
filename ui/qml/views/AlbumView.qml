@@ -808,7 +808,7 @@ ScrollView {
         // Dynamic Gradient Album Header
         Rectangle {
             Layout.fillWidth: true
-            implicitHeight: 256
+            implicitHeight: albumHeroGrid.implicitHeight + Theme.spaceLg * 2
             color: Theme.bgElevated
 
             Rectangle {
@@ -819,13 +819,19 @@ ScrollView {
                 }
             }
 
-            RowLayout {
+            GridLayout {
+                id: albumHeroGrid
                 anchors.fill: parent
                 anchors.margins: Theme.spaceLg
-                spacing: Theme.spaceLg
+                columns: albumView.availableWidth < 560 ? 1 : 2
+                columnSpacing: Theme.spaceLg
+                rowSpacing: Theme.spaceMd
 
                 // High-res Album Cover
                 Rectangle {
+                    Layout.preferredWidth: 196
+                    Layout.preferredHeight: 196
+                    Layout.alignment: albumView.availableWidth < 560 ? Qt.AlignHCenter : Qt.AlignVCenter
                     width: 196
                     height: 196
                     radius: Theme.radiusMd
@@ -885,6 +891,7 @@ ScrollView {
 
                 ColumnLayout {
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     Layout.alignment: Qt.AlignBottom
                     spacing: Theme.spaceXs
 
@@ -916,16 +923,21 @@ ScrollView {
                         visible: albumView.albumMbid.length > 0 && albumView.loading && !albumView.loaded
                     }
 
-                    RowLayout {
+                    Flow {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
                         spacing: Theme.spaceSm
 
                         Label {
                             visible: albumView.artistName.length > 0
+                            width: Math.min(implicitWidth, parent ? parent.width : implicitWidth)
                             text: albumView.artistName
                             color: artistLinkArea.containsMouse ? Theme.accentHover : Theme.textPrimary
                             font.pixelSize: Theme.fontMd
                             font.bold: true
                             font.underline: artistLinkArea.containsMouse
+                            elide: Text.ElideRight
+                            maximumLineCount: 1
                             Accessible.role: Accessible.Link
                             Accessible.name: qsTr("Open artist %1").arg(albumView.artistName)
 
@@ -1007,8 +1019,10 @@ ScrollView {
                         }
                     }
 
-                    RowLayout {
+                    Flow {
                         visible: albumView.albumTitle.length > 0
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
                         spacing: Theme.spaceSm
                         Layout.topMargin: Theme.spaceXs
 
@@ -1174,8 +1188,8 @@ ScrollView {
                         ToolButton {
                             id: albumMoreBtn
                             objectName: "albumMenuButton"
-                            Layout.preferredWidth: 30
-                            Layout.preferredHeight: 30
+                            implicitWidth: 30
+                            implicitHeight: 30
                             onClicked: albumView.openAlbumMenu(albumMoreBtn, albumMoreBtn.width, albumMoreBtn.height)
                             background: Rectangle {
                                 radius: Theme.radiusPill

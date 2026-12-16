@@ -55,6 +55,7 @@ Rectangle {
         if (row.isCurrent) parts.push(row.isCurrentPaused ? qsTr("Paused") : qsTr("Now playing"))
         if (row.localState === "downloaded") parts.push(qsTr("Downloaded to this device"))
         else if (row.localState === "cached") parts.push(qsTr("Available on this device, cached"))
+        if (row.availabilityTier.length > 0) parts.push(row.availabilityAccessibleName)
         return parts.join(", ")
     }
 
@@ -82,6 +83,16 @@ Rectangle {
         return "--:--"
     }
     readonly property bool showAlbumColumn: row.showAlbum && row.albumTitle.length > 0 && row.width > 560
+    readonly property bool compactRow: row.width > 0 && row.width < 420
+    readonly property string availabilityAccessibleName: {
+        switch (row.availabilityTier) {
+        case "local": return qsTr("Local source available")
+        case "private_group": return qsTr("Private group source available")
+        case "public_group": return qsTr("Public group source available")
+        case "external": return qsTr("External addon source available")
+        default: return qsTr("Catalog entry only")
+        }
+    }
     readonly property string effectiveSubtitle: {
         if (!row.showAlbumColumn && row.showAlbum && row.albumTitle.length > 0) {
             return row.artistName.length > 0 ? (row.artistName + " • " + row.albumTitle) : row.albumTitle
@@ -168,9 +179,10 @@ Rectangle {
     }
 
 
-    implicitWidth: 320
+    implicitWidth: 240
     readonly property bool hasVisibleHashtags: row.showHashtags && row.hashtags.length > 0
     implicitHeight: row.hasVisibleHashtags ? 72 : 54
+    clip: true
     radius: Theme.radiusSm
     color: (rowHover.containsMouse || row.keyboardFocused) ? Theme.bgHover : (row.isPlaying ? Theme.tintColor(Theme.accent, 0.08) : "transparent")
 
@@ -316,13 +328,13 @@ Rectangle {
         // Title + clickable artist name
         ColumnLayout {
             Layout.fillWidth: true
-            Layout.minimumWidth: 60
+            Layout.minimumWidth: 48
             spacing: 2
 
             Label {
                 objectName: "trackTitleLabel"
                 Layout.fillWidth: true
-                Layout.minimumWidth: 40
+                Layout.minimumWidth: 32
                 text: row.title
                 color: row.isPlaying ? Theme.accent : Theme.textPrimary
                 font.pixelSize: Theme.fontSm
@@ -334,7 +346,7 @@ Rectangle {
             Label {
                 objectName: "trackSubtitleLabel"
                 Layout.fillWidth: true
-                Layout.minimumWidth: 40
+                Layout.minimumWidth: 32
                 visible: row.effectiveSubtitle.length > 0
                 text: row.effectiveSubtitle
                 color: artistArea.containsMouse ? Theme.textPrimary : Theme.textSecondary
@@ -498,15 +510,8 @@ Rectangle {
             id: availabilityBadge
             objectName: "trackAvailabilityBadge"
             property bool hintStateBearing: true
-            readonly property string stateName: {
-                switch (row.availabilityTier) {
-                case "local": return qsTr("Local source available")
-                case "private_group": return qsTr("Private group source available")
-                case "public_group": return qsTr("Public group source available")
-                case "external": return qsTr("External addon source available")
-                default: return qsTr("Catalog entry only")
-                }
-            }
+            readonly property string stateName: row.availabilityAccessibleName
+            visible: !row.compactRow
             readonly property string stateHint: {
                 switch (row.availabilityTier) {
                 case "local":
@@ -572,8 +577,8 @@ Rectangle {
         // Duration
         Label {
             objectName: "trackDurationLabel"
-            Layout.preferredWidth: 42
-            Layout.minimumWidth: 36
+            Layout.preferredWidth: row.compactRow ? 34 : 42
+            Layout.minimumWidth: 32
             horizontalAlignment: Text.AlignRight
             text: row.effectiveDurationText
             color: Theme.textMuted

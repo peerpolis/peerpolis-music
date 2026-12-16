@@ -22,6 +22,23 @@ Rectangle {
     }
 
     property bool compactLayout: false
+    readonly property bool wideDesktop: !playerBar.compactLayout && playerBar.width >= 1120
+    readonly property bool mediumDesktop: !playerBar.compactLayout && playerBar.width >= 880 && playerBar.width < 1120
+    readonly property bool narrowDesktop: !playerBar.compactLayout && playerBar.width < 880
+    readonly property bool hasStatusTelemetry: {
+        if (playerBar.isPartyMode || playerBar.remoteControlled || playerBar.castActive) return true
+        if (playerBar.offlineModeActive) return true
+        if (!playerBar.hasCtrl) return false
+        if (audioController.radioActive || audioController.sessionRestored
+                || audioController.sessionRestoreNotice.length > 0
+                || audioController.continuityRestored
+                || audioController.streamIsLocal
+                || audioController.streamSourceLabel === "Offline Pinned"
+                || audioController.currentStreamUrl.toString().length > 0) return true
+        if (playerBar.width >= 1040
+                && Theme.visibilityLabel(audioController.streamVisibility).length > 0) return true
+        return false
+    }
     property bool rightDrawerOpen: false
     property string activeDrawerTab: "Queue"
     property var likedKeys: ({})
@@ -64,6 +81,15 @@ Rectangle {
 
     Component.onCompleted: loadVolumeSettings()
     Component.onDestruction: if (volumeDirty) saveVolumeNow()
+
+    onWideDesktopChanged: {
+        if ((playerBar.wideDesktop || playerBar.compactLayout) && moreControlsMenu && moreControlsMenu.opened)
+            moreControlsMenu.close()
+    }
+    onCompactLayoutChanged: {
+        if ((playerBar.wideDesktop || playerBar.compactLayout) && moreControlsMenu && moreControlsMenu.opened)
+            moreControlsMenu.close()
+    }
 
     Timer {
         id: volumeSaveTimer
@@ -269,6 +295,7 @@ Rectangle {
     color: compactLayout ? Theme.bgElevated : Theme.bgCanvas
     border.color: Theme.borderSubtle
     border.width: 1
+    clip: true
     implicitHeight: compactLayout ? Theme.miniPlayerHeight : Theme.playerBarHeight
 
     // Compact Mini-Player thin progress bar along top edge
@@ -518,13 +545,15 @@ Rectangle {
 
         // Left: Artwork + Title/Artist + Like button
         RowLayout {
-            Layout.preferredWidth: 270
-            Layout.maximumWidth: 300
+            Layout.preferredWidth: Math.min(260, Math.max(165, Math.round(playerBar.width * 0.21)))
+            Layout.minimumWidth: 160
+            Layout.maximumWidth: 270
             spacing: Theme.spaceSm
+            clip: true
 
             Rectangle {
-                width: 52
-                height: 52
+                width: playerBar.narrowDesktop ? 44 : 52
+                height: playerBar.narrowDesktop ? 44 : 52
                 radius: Theme.radiusSm
                 color: Theme.bgElevated
                 border.color: Theme.borderSubtle
@@ -572,6 +601,7 @@ Rectangle {
 
             ColumnLayout {
                 Layout.fillWidth: true
+                Layout.minimumWidth: 60
                 spacing: 2
 
                 Label {
@@ -637,115 +667,6 @@ Rectangle {
                 }
             }
 
-            // UI Milestone 56: the restored session is visible but silent until Play.
-            Rectangle {
-                id: restoredSessionChip
-                objectName: "playerRestoredSessionChip"
-                readonly property bool restored: playerBar.hasCtrl && audioController.sessionRestored
-                readonly property string notice: playerBar.hasCtrl ? audioController.sessionRestoreNotice : ""
-                readonly property bool unavailable: restored && playerBar.hasCtrl && audioController.errorString.length > 0
-                readonly property string noticeText: {
-                    if (notice === "corrupt") return qsTr("Your previous session could not be restored")
-                    if (notice === "unsupported_schema") return qsTr("Saved session is from a newer version and was not restored")
-                    if (notice === "expired") return qsTr("Your previous session expired and was not restored")
-                    return ""
-                }
-                readonly property string chipText: {
-                    if (unavailable) return qsTr("Restored track is no longer available · Choose another track or a different source")
-                    if (restored) {
-                        var posMs = playerBar.hasCtrl ? audioController.restoredPositionMs : 0
-                        var posText = playerBar.hasBridge ? coreBridge.formatDurationMs(posMs) : String(posMs)
-                        return qsTr("Restored queue · Play continues at %1").arg(posText)
-                    }
-                    return noticeText
-                }
-                readonly property string accessibleDescription: {
-                    if (unavailable) return qsTr("The saved queue was restored but this track has no playable source. Choose another track or pick a different source.")
-                    if (restored) return qsTr("The queue, shuffle order and playhead were restored from this device. Playback is paused until you press Play.")
-                    return qsTr("The saved playback session was not restored.")
-                }
-                visible: chipText.length > 0
-                Layout.preferredWidth: Math.min(340, chipLabel.implicitWidth + Theme.spaceSm * 2)
-                Layout.maximumWidth: 340
-                implicitHeight: 26
-                radius: Theme.radiusPill
-                color: Theme.tintColor(Theme.accent, 0.12)
-                border.width: 1
-                border.color: Theme.tintColor(Theme.accent, 0.35)
-                Accessible.role: Accessible.StaticText
-                Accessible.name: unavailable ? qsTr("Restored track unavailable")
-                                             : (restored ? qsTr("Restored session") : qsTr("Session restore notice"))
-                Accessible.description: accessibleDescription
-
-                HoverToolTip {
-                    text: restoredSessionChip.accessibleDescription
-                }
-
-                Label {
-                    id: chipLabel
-                    anchors.fill: parent
-                    anchors.leftMargin: Theme.spaceSm
-                    anchors.rightMargin: Theme.spaceSm
-                    text: restoredSessionChip.chipText
-                    color: Theme.textSecondary
-                    font.pixelSize: Theme.fontXs
-                    elide: Text.ElideRight
-                    verticalAlignment: Text.AlignVCenter
-                }
-            }
-
-            // UI Milestone 71: the continued session is visible but silent until Play.
-            Rectangle {
-                id: continuityChip
-                objectName: "playerContinuityChip"
-                readonly property bool continued: playerBar.hasCtrl && audioController.continuityRestored
-                readonly property bool unavailable: continued && playerBar.hasCtrl && audioController.errorString.length > 0
-                readonly property string sourceLabel: playerBar.hasCtrl ? audioController.continuitySourceLabel : ""
-                readonly property int skippedCount: playerBar.hasCtrl ? audioController.continuitySkippedCount : 0
-                readonly property string chipText: {
-                    if (unavailable) return qsTr("Continued track is no longer available · Choose another track or a different source")
-                    if (!continued) return ""
-                    var posMs = playerBar.hasCtrl ? audioController.continuityPositionMs : 0
-                    var posText = playerBar.hasBridge ? coreBridge.formatDurationMs(posMs) : String(posMs)
-                    var source = sourceLabel.length > 0 ? sourceLabel : qsTr("your other device")
-                    var base = qsTr("Continued from %1 · paused at %2").arg(source).arg(posText)
-                    if (skippedCount > 0) base += " · " + qsTr("%1 tracks skipped").arg(skippedCount)
-                    return base
-                }
-                readonly property string accessibleDescription: {
-                    if (unavailable) return qsTr("The continued queue was loaded but this track has no playable source. Choose another track or pick a different source.")
-                    if (continued) return qsTr("The queue and playhead were loaded from another of your devices. Playback is paused until you press Play, and that device is not controlled from here.")
-                    return qsTr("No continued session.")
-                }
-                visible: chipText.length > 0 && !restoredSessionChip.visible
-                Layout.preferredWidth: Math.min(360, contChipLabel.implicitWidth + Theme.spaceSm * 2)
-                Layout.maximumWidth: 360
-                implicitHeight: 26
-                radius: Theme.radiusPill
-                color: Theme.tintColor(Theme.accent, 0.12)
-                border.width: 1
-                border.color: Theme.tintColor(Theme.accent, 0.35)
-                Accessible.role: Accessible.StaticText
-                Accessible.name: unavailable ? qsTr("Continued track unavailable") : qsTr("Continued session")
-                Accessible.description: accessibleDescription
-
-                HoverToolTip {
-                    text: continuityChip.accessibleDescription
-                }
-
-                Label {
-                    id: contChipLabel
-                    anchors.fill: parent
-                    anchors.leftMargin: Theme.spaceSm
-                    anchors.rightMargin: Theme.spaceSm
-                    text: continuityChip.chipText
-                    color: Theme.textSecondary
-                    font.pixelSize: Theme.fontXs
-                    elide: Text.ElideRight
-                    verticalAlignment: Text.AlignVCenter
-                }
-            }
-
             ToolButton {
                 id: likeBtn
                 objectName: "playerLikeButton"
@@ -774,8 +695,10 @@ Rectangle {
 
         // Center: Transport Controls + Scrubbable Seek Bar
         ColumnLayout {
+            id: centerControls
             objectName: "centerControls"
             Layout.fillWidth: true
+            Layout.minimumWidth: 215
             spacing: 4
 
             RowLayout {
@@ -940,6 +863,8 @@ Rectangle {
                 objectName: "playerTemporaryPreviewLabel"
                 visible: playerBar.hasCtrl && audioController.temporaryPreview
                 Layout.alignment: Qt.AlignHCenter
+                Layout.maximumWidth: centerControls.width
+                Layout.minimumWidth: 0
                 text: qsTr("Temporary YouTube preview — album download continues")
                 color: Theme.textSecondary
                 font.pixelSize: Theme.fontXs
@@ -957,7 +882,7 @@ Rectangle {
                 spacing: Theme.spaceSm
 
                 Label {
-                    Layout.preferredWidth: 40
+                    Layout.preferredWidth: playerBar.narrowDesktop ? 36 : 40
                     horizontalAlignment: Text.AlignRight
                     text: {
                         var pos = seekSlider.pressed ? seekSlider.value : playerBar.playPositionMs
@@ -971,6 +896,7 @@ Rectangle {
                     id: seekSlider
                     objectName: "seekSlider"
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 90
                     enabled: playerBar.hasTrack && playerBar.canControlTransport && playerBar.playDurationMs > 0
                     from: 0
                     to: playerBar.playDurationMs > 0 ? playerBar.playDurationMs : 1
@@ -1031,7 +957,7 @@ Rectangle {
                 }
 
                 Label {
-                    Layout.preferredWidth: 40
+                    Layout.preferredWidth: playerBar.narrowDesktop ? 36 : 40
                     text: {
                         var dur = playerBar.playDurationMs
                         return playerBar.hasBridge ? coreBridge.formatDurationMs(dur) : "--:--"
@@ -1043,12 +969,20 @@ Rectangle {
 
         }
 
-        // Right: Active Source/Codec Pill + VisibilityBadge + Sources/Lyrics/Queue Toggles + Volume
-        RowLayout {
-            Layout.preferredWidth: 380
-            spacing: Theme.spaceXs
+        // Right: Status & Telemetry Strip + Utility & Volume Controls
+        ColumnLayout {
+            id: rightZone
+            Layout.alignment: Qt.AlignVCenter
+            Layout.maximumWidth: Math.max(160, Math.round(playerBar.width * 0.44))
+            spacing: 3
 
-            Item { Layout.fillWidth: true }
+            RowLayout {
+                id: statusStrip
+                Layout.alignment: Qt.AlignRight
+                Layout.maximumWidth: rightZone.Layout.maximumWidth
+                spacing: 4
+                clip: true
+                visible: playerBar.hasStatusTelemetry
 
             // Live Listening Party Pill
             Button {
@@ -1170,8 +1104,118 @@ Rectangle {
                 }
             }
 
+            // UI Milestone 56: the restored session is visible but silent until Play.
+            Rectangle {
+                id: restoredSessionChip
+                objectName: "playerRestoredSessionChip"
+                readonly property bool restored: playerBar.hasCtrl && audioController.sessionRestored
+                readonly property string notice: playerBar.hasCtrl ? audioController.sessionRestoreNotice : ""
+                readonly property bool unavailable: restored && playerBar.hasCtrl && audioController.errorString.length > 0
+                readonly property string noticeText: {
+                    if (notice === "corrupt") return qsTr("Your previous session could not be restored")
+                    if (notice === "unsupported_schema") return qsTr("Saved session is from a newer version and was not restored")
+                    if (notice === "expired") return qsTr("Your previous session expired and was not restored")
+                    return ""
+                }
+                readonly property string chipText: {
+                    if (unavailable) return qsTr("Restored track is no longer available · Choose another track or a different source")
+                    if (restored) {
+                        var posMs = playerBar.hasCtrl ? audioController.restoredPositionMs : 0
+                        var posText = playerBar.hasBridge ? coreBridge.formatDurationMs(posMs) : String(posMs)
+                        return qsTr("Restored queue · Play continues at %1").arg(posText)
+                    }
+                    return noticeText
+                }
+                readonly property string accessibleDescription: {
+                    if (unavailable) return qsTr("The saved queue was restored but this track has no playable source. Choose another track or pick a different source.")
+                    if (restored) return qsTr("The queue, shuffle order and playhead were restored from this device. Playback is paused until you press Play.")
+                    return qsTr("The saved playback session was not restored.")
+                }
+                visible: chipText.length > 0
+                Layout.preferredWidth: Math.min(playerBar.wideDesktop ? 240 : 160, chipLabel.implicitWidth + Theme.spaceSm * 2)
+                Layout.maximumWidth: playerBar.wideDesktop ? 240 : 160
+                implicitHeight: 26
+                radius: Theme.radiusPill
+                color: Theme.tintColor(Theme.accent, 0.12)
+                border.width: 1
+                border.color: Theme.tintColor(Theme.accent, 0.35)
+                Accessible.role: Accessible.StaticText
+                Accessible.name: unavailable ? qsTr("Restored track unavailable")
+                                             : (restored ? qsTr("Restored session") : qsTr("Session restore notice"))
+                Accessible.description: accessibleDescription
+
+                HoverToolTip {
+                    text: restoredSessionChip.accessibleDescription
+                }
+
+                Label {
+                    id: chipLabel
+                    anchors.fill: parent
+                    anchors.leftMargin: Theme.spaceSm
+                    anchors.rightMargin: Theme.spaceSm
+                    text: restoredSessionChip.chipText
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    elide: Text.ElideRight
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
+
+            // UI Milestone 71: the continued session is visible but silent until Play.
+            Rectangle {
+                id: continuityChip
+                objectName: "playerContinuityChip"
+                readonly property bool continued: playerBar.hasCtrl && audioController.continuityRestored
+                readonly property bool unavailable: continued && playerBar.hasCtrl && audioController.errorString.length > 0
+                readonly property string sourceLabel: playerBar.hasCtrl ? audioController.continuitySourceLabel : ""
+                readonly property int skippedCount: playerBar.hasCtrl ? audioController.continuitySkippedCount : 0
+                readonly property string chipText: {
+                    if (unavailable) return qsTr("Continued track is no longer available · Choose another track or a different source")
+                    if (!continued) return ""
+                    var posMs = playerBar.hasCtrl ? audioController.continuityPositionMs : 0
+                    var posText = playerBar.hasBridge ? coreBridge.formatDurationMs(posMs) : String(posMs)
+                    var source = sourceLabel.length > 0 ? sourceLabel : qsTr("your other device")
+                    var base = qsTr("Continued from %1 · paused at %2").arg(source).arg(posText)
+                    if (skippedCount > 0) base += " · " + qsTr("%1 tracks skipped").arg(skippedCount)
+                    return base
+                }
+                readonly property string accessibleDescription: {
+                    if (unavailable) return qsTr("The continued queue was loaded but this track has no playable source. Choose another track or pick a different source.")
+                    if (continued) return qsTr("The queue and playhead were loaded from another of your devices. Playback is paused until you press Play, and that device is not controlled from here.")
+                    return qsTr("No continued session.")
+                }
+                visible: chipText.length > 0 && !restoredSessionChip.visible
+                Layout.preferredWidth: Math.min(playerBar.wideDesktop ? 240 : 160, contChipLabel.implicitWidth + Theme.spaceSm * 2)
+                Layout.maximumWidth: playerBar.wideDesktop ? 240 : 160
+                implicitHeight: 26
+                radius: Theme.radiusPill
+                color: Theme.tintColor(Theme.accent, 0.12)
+                border.width: 1
+                border.color: Theme.tintColor(Theme.accent, 0.35)
+                Accessible.role: Accessible.StaticText
+                Accessible.name: unavailable ? qsTr("Continued track unavailable") : qsTr("Continued session")
+                Accessible.description: accessibleDescription
+
+                HoverToolTip {
+                    text: continuityChip.accessibleDescription
+                }
+
+                Label {
+                    id: contChipLabel
+                    anchors.fill: parent
+                    anchors.leftMargin: Theme.spaceSm
+                    anchors.rightMargin: Theme.spaceSm
+                    text: continuityChip.chipText
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontXs
+                    elide: Text.ElideRight
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
+
             // Subtle Offline availability pill (distinct from original source provenance).
             Rectangle {
+                id: offlinePill
                 objectName: "playerOfflinePill"
                 visible: playerBar.offlineModeActive
                     || (playerBar.hasCtrl && (audioController.streamIsLocal
@@ -1230,6 +1274,8 @@ Rectangle {
                 }
                 visible: pillLabel.length > 0
                 implicitHeight: 22
+                Layout.maximumWidth: playerBar.wideDesktop ? 220 : (playerBar.mediumDesktop ? 160 : 120)
+                Layout.minimumWidth: 0
                 Accessible.name: pillLabel.length > 0
                     ? qsTr("Active stream: %1 — inspect source").arg(pillLabel)
                     : qsTr("Inspect the active stream source")
@@ -1249,17 +1295,40 @@ Rectangle {
                     rightPadding: 8
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                    maximumLineCount: 1
+                    clip: true
                 }
-                HoverToolTip { text: qsTr("Active stream source — inspect or switch") }
+                HoverToolTip {
+                    text: {
+                        var base = sourceCodecPill.pillLabel.length > 0
+                            ? qsTr("%1 — inspect or switch active stream").arg(sourceCodecPill.pillLabel)
+                            : qsTr("Active stream source — inspect or switch")
+                        if (playerBar.hasCtrl && audioController.currentStreamUrl.toString().length > 0
+                                && audioController.streamIsLocal && audioController.streamSeedingActive
+                                && playerBar.width < 1180) {
+                            var seedingText = Theme.formatSeedingStatus(
+                                audioController.streamSeedingActive,
+                                audioController.streamUploadedBytes,
+                                audioController.streamProviderKind,
+                                audioController.streamDelivery,
+                                true)
+                            if (seedingText.length > 0) base += " • " + seedingText
+                        }
+                        return base
+                    }
+                }
             }
 
             // UI Milestone 89: reciprocal seeding status stays separate from the
             // Offline availability pill and the quality+origin chip.
             Label {
+                id: seedingLabel
                 objectName: "playerSeedingStatus"
                 visible: playerBar.hasCtrl && audioController.currentStreamUrl.toString().length > 0
                     && audioController.streamIsLocal
                     && audioController.streamSeedingActive
+                    && playerBar.width >= 1180
                 text: playerBar.hasCtrl && audioController.streamIsLocal && audioController.streamSeedingActive
                     ? Theme.formatSeedingStatus(audioController.streamSeedingActive,
                                                 audioController.streamUploadedBytes,
@@ -1270,18 +1339,86 @@ Rectangle {
                 color: Theme.textSecondary
                 font.pixelSize: 9
                 elide: Text.ElideRight
-                Layout.maximumWidth: 160
+                Layout.maximumWidth: 140
             }
 
             VisibilityBadge {
+                id: visBadge
                 visibilityMode: playerBar.hasCtrl ? audioController.streamVisibility : ""
                 seeders: playerBar.hasCtrl ? audioController.streamSeeders : -1
                 compact: true
+                visible: playerBar.width >= 1040 && playerBar.hasCtrl
+                    && Theme.visibilityLabel(audioController.streamVisibility).length > 0
             }
+
+            Rectangle {
+                id: remoteChip
+                objectName: "playerRemoteChip"
+                visible: playerBar.remoteControlled
+                implicitHeight: 24
+                implicitWidth: remoteChipRow.implicitWidth + Theme.spaceSm * 2
+                radius: Theme.radiusSm
+                color: Theme.bgElevated
+                border.color: Theme.accent
+                border.width: 1
+                Accessible.role: Accessible.StaticText
+                Accessible.name: qsTr("Controlled by %1").arg(playerBar.remoteControllerLabel.length > 0
+                                                               ? playerBar.remoteControllerLabel
+                                                               : qsTr("another device"))
+                Accessible.description: qsTr("Another device is controlling this player. Using this device's controls takes control back.")
+
+                RowLayout {
+                    id: remoteChipRow
+                    anchors.centerIn: parent
+                    spacing: Theme.spaceXs
+
+                    Label {
+                        objectName: "playerRemoteChipLabel"
+                        text: qsTr("Controlled by %1").arg(playerBar.remoteControllerLabel.length > 0
+                                                            ? playerBar.remoteControllerLabel
+                                                            : qsTr("another device"))
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontXs
+                        elide: Text.ElideRight
+                        Layout.maximumWidth: playerBar.wideDesktop ? 140 : 90
+                    }
+
+                    ToolButton {
+                        objectName: "playerRemoteTakeBack"
+                        text: qsTr("Take back")
+                        implicitHeight: 20
+                        Accessible.name: qsTr("Take back control")
+                        Accessible.description: qsTr("Stops remote commands and returns control to this device")
+                        onClicked: {
+                            if (playerBar.hasCtrl) audioController.takeBackRemoteControl()
+                        }
+                        HoverToolTip {
+                            text: qsTr("Return control to this device")
+                        }
+                    }
+                }
+
+                HoverToolTip {
+                    text: qsTr("Another device is controlling this player. Using this device's controls takes control back.")
+                }
+            }
+
+            CastStatusChip {
+                id: castChip
+                visible: playerBar.castActive
+                Layout.maximumWidth: playerBar.wideDesktop ? 180 : 120
+            }
+            }
+
+            RowLayout {
+                id: controlsStrip
+                Layout.alignment: Qt.AlignRight
+                spacing: playerBar.wideDesktop ? 3 : 2
 
             ToolButton {
                 id: transfersBtn
                 objectName: "transfersButton"
+                visible: !playerBar.narrowDesktop
                 readonly property string accessibleName: qsTr("Downloads and Transfers")
                 Accessible.name: accessibleName
                 Accessible.description: qsTr("Shows active downloads and transfers so you can follow or cancel them")
@@ -1324,7 +1461,7 @@ Rectangle {
             ToolButton {
                 id: speedBtn
                 objectName: "playerSpeedButton"
-                visible: !playerBar.compactLayout
+                visible: playerBar.wideDesktop
                 implicitWidth: 32
                 implicitHeight: 28
                 Layout.alignment: Qt.AlignVCenter
@@ -1519,7 +1656,7 @@ Rectangle {
             ToolButton {
                 id: sleepBtn
                 objectName: "playerSleepTimerButton"
-                visible: !playerBar.compactLayout
+                visible: playerBar.wideDesktop
                 implicitWidth: 32
                 implicitHeight: 28
                 Layout.alignment: Qt.AlignVCenter
@@ -1718,6 +1855,7 @@ Rectangle {
             ToolButton {
                 id: eqBtn
                 objectName: "playerEqButton"
+                visible: playerBar.wideDesktop
                 readonly property string accessibleName: qsTr("Open Equalizer")
                 Accessible.name: accessibleName
                 readonly property bool eqActive: playerBar.hasCtrl && audioController.eqEnabled && audioController.supportsEqualizer
@@ -1759,6 +1897,7 @@ Rectangle {
             ToolButton {
                 id: sourcesBtn
                 objectName: "playerSourcesButton"
+                visible: playerBar.wideDesktop
                 readonly property string accessibleName: qsTr("Toggle Sources")
                 Accessible.name: accessibleName
                 implicitWidth: 28
@@ -1788,6 +1927,7 @@ Rectangle {
             ToolButton {
                 id: localFilesBtn
                 objectName: "playerLocalFilesButton"
+                visible: playerBar.wideDesktop
                 readonly property string accessibleName: qsTr("Local files for the current track")
                 Accessible.name: accessibleName
                 implicitWidth: 28
@@ -1815,6 +1955,7 @@ Rectangle {
             ToolButton {
                 id: lyricsBtn
                 objectName: "playerLyricsButton"
+                visible: playerBar.wideDesktop
                 readonly property string accessibleName: qsTr("Toggle Synced Lyrics")
                 Accessible.name: accessibleName
                 implicitWidth: 28
@@ -1844,6 +1985,7 @@ Rectangle {
             ToolButton {
                 id: fullscreenLyricsBtn
                 objectName: "playerFullscreenLyricsButton"
+                visible: playerBar.wideDesktop
                 readonly property string accessibleName: qsTr("Open fullscreen lyrics")
                 Accessible.name: accessibleName
                 Accessible.description: qsTr("Opens the karaoke-style lyrics window on this screen. Escape closes it.")
@@ -1866,57 +2008,7 @@ Rectangle {
                 }
             }
 
-            Rectangle {
-                id: remoteChip
-                objectName: "playerRemoteChip"
-                visible: playerBar.remoteControlled
-                implicitHeight: 24
-                implicitWidth: remoteChipRow.implicitWidth + Theme.spaceSm * 2
-                radius: Theme.radiusSm
-                color: Theme.bgElevated
-                border.color: Theme.accent
-                border.width: 1
-                Accessible.role: Accessible.StaticText
-                Accessible.name: qsTr("Controlled by %1").arg(playerBar.remoteControllerLabel.length > 0
-                                                               ? playerBar.remoteControllerLabel
-                                                               : qsTr("another device"))
-                Accessible.description: qsTr("Another device is controlling this player. Using this device's controls takes control back.")
 
-                RowLayout {
-                    id: remoteChipRow
-                    anchors.centerIn: parent
-                    spacing: Theme.spaceXs
-
-                    Label {
-                        objectName: "playerRemoteChipLabel"
-                        text: qsTr("Controlled by %1").arg(playerBar.remoteControllerLabel.length > 0
-                                                            ? playerBar.remoteControllerLabel
-                                                            : qsTr("another device"))
-                        color: Theme.textSecondary
-                        font.pixelSize: Theme.fontXs
-                        elide: Text.ElideRight
-                        Layout.maximumWidth: 150
-                    }
-
-                    ToolButton {
-                        objectName: "playerRemoteTakeBack"
-                        text: qsTr("Take back")
-                        implicitHeight: 20
-                        Accessible.name: qsTr("Take back control")
-                        Accessible.description: qsTr("Stops remote commands and returns control to this device")
-                        onClicked: {
-                            if (playerBar.hasCtrl) audioController.takeBackRemoteControl()
-                        }
-                        HoverToolTip {
-                            text: qsTr("Return control to this device")
-                        }
-                    }
-                }
-
-                HoverToolTip {
-                    text: qsTr("Another device is controlling this player. Using this device's controls takes control back.")
-                }
-            }
 
             ToolButton {
                 id: devicesBtn
@@ -1931,7 +2023,7 @@ Rectangle {
                     && coreBridge.daemonCapabilities && coreBridge.daemonCapabilities.probed === true)
                 Accessible.name: accessibleName
                 Accessible.description: qsTr("Shows what your other devices last reported playing, and lets you continue here, paused.")
-                visible: playerBar.hasBridge && coreBridge.daemonConnected
+                visible: playerBar.wideDesktop && playerBar.hasBridge && coreBridge.daemonConnected
                 enabled: !continuityProbed || continuitySupported
                 implicitWidth: 28
                 implicitHeight: 28
@@ -1983,10 +2075,7 @@ Rectangle {
                 }
             }
 
-            CastStatusChip {
-                id: castChip
-                visible: playerBar.castActive
-            }
+
 
             ToolButton {
                 id: queueBtn
@@ -2014,6 +2103,91 @@ Rectangle {
                 HoverToolTip {
                     text: qsTr("Play Queue")
                     shortcut: Shortcuts.label("toggleQueue")
+                }
+            }
+
+            ToolButton {
+                id: moreControlsBtn
+                objectName: "playerMoreControlsButton"
+                visible: !playerBar.wideDesktop && !playerBar.compactLayout
+                implicitWidth: 28
+                implicitHeight: 28
+                Accessible.name: qsTr("More playback controls")
+                Accessible.description: qsTr("Opens speed, sleep timer, equalizer, lyrics, sources, local files, and device controls.")
+                onClicked: moreControlsMenu.popup(moreControlsBtn, 0, -moreControlsMenu.implicitHeight)
+                background: Rectangle {
+                    radius: Theme.radiusSm
+                    color: moreControlsBtn.hovered ? Theme.bgElevated : "transparent"
+                }
+                contentItem: Icon {
+                    name: "more_vert"
+                    size: Theme.iconSm
+                    color: moreControlsBtn.hovered ? Theme.textPrimary : Theme.textSecondary
+                }
+                HoverToolTip { text: qsTr("More playback controls") }
+            }
+
+            Menu {
+                id: moreControlsMenu
+                objectName: "playerMoreControlsMenu"
+
+                MenuItem {
+                    objectName: "playerMoreTransfersItem"
+                    visible: playerBar.narrowDesktop
+                    implicitHeight: playerBar.narrowDesktop ? 40 : 0
+                    text: qsTr("Downloads & Transfers")
+                    onClicked: {
+                        if (playerBar.hasBridge) {
+                            transfersPopover.snapshot = coreBridge.transferTelemetry
+                            transfersPopover.open()
+                        }
+                    }
+                }
+                MenuItem {
+                    objectName: "playerMoreSpeedItem"
+                    text: qsTr("Playback speed (%1)…").arg(playerBar.hasCtrl
+                        ? audioController.playbackSpeed.toFixed(2) + "×"
+                        : "1.00×")
+                    onClicked: speedMenu.popup(moreControlsBtn, 0, -speedMenu.implicitHeight)
+                }
+                MenuItem {
+                    objectName: "playerMoreSleepItem"
+                    text: qsTr("Sleep timer…")
+                    onClicked: sleepMenu.popup(moreControlsBtn, 0, -sleepMenu.implicitHeight)
+                }
+                MenuItem {
+                    objectName: "playerMoreEqItem"
+                    text: qsTr("Equalizer")
+                    onClicked: playerBar.openEqualizer()
+                }
+                MenuItem {
+                    objectName: "playerMoreSourcesItem"
+                    text: qsTr("Sources & Telemetry")
+                    onClicked: playerBar.toggleDrawerTab("Sources")
+                }
+                MenuItem {
+                    objectName: "playerMoreLocalFilesItem"
+                    text: qsTr("Local Files")
+                    enabled: playerBar.hasCtrl && audioController.hasCurrentTrack
+                    onClicked: playerBar.openLocalFilesRequested(playerBar.hasCtrl ? audioController.currentTrack : ({}))
+                }
+                MenuItem {
+                    objectName: "playerMoreLyricsItem"
+                    text: qsTr("Synced Lyrics")
+                    onClicked: playerBar.toggleDrawerTab("Lyrics")
+                }
+                MenuItem {
+                    objectName: "playerMoreFullscreenLyricsItem"
+                    text: qsTr("Fullscreen Lyrics")
+                    enabled: playerBar.hasCtrl
+                    onClicked: playerBar.openFullscreenLyricsRequested()
+                }
+                MenuItem {
+                    objectName: "playerMoreDevicesItem"
+                    visible: playerBar.hasBridge && coreBridge.daemonConnected
+                    enabled: devicesBtn.enabled
+                    text: qsTr("Your Devices")
+                    onClicked: playerBar.openContinuityRequested()
                 }
             }
 
@@ -2047,7 +2221,8 @@ Rectangle {
 
             Label {
                 objectName: "playerMutedLabel"
-                visible: playerBar.hasCtrl && (audioController.muted || audioController.volume <= 0.01)
+                visible: playerBar.wideDesktop && playerBar.hasCtrl
+                    && (audioController.muted || audioController.volume <= 0.01)
                 text: qsTr("Muted")
                 color: Theme.statusWarning
                 font.pixelSize: Theme.fontXs
@@ -2058,8 +2233,9 @@ Rectangle {
             Slider {
                 id: volumeSlider
                 objectName: "volumeSlider"
+                visible: !playerBar.narrowDesktop
                 enabled: !playerBar.castActive
-                Layout.preferredWidth: 88
+                Layout.preferredWidth: playerBar.wideDesktop ? 82 : 64
                 from: 0.0
                 to: 1.0
                 Accessible.name: qsTr("Volume")
@@ -2101,6 +2277,7 @@ Rectangle {
                         ? Math.round(audioController.volume * 100)
                         : Math.round(volumeSlider.value * 100))
                 }
+            }
             }
         }
     }

@@ -11,6 +11,9 @@ import PeerPolis.Music
 ScrollView {
     id: tagView
 
+    contentWidth: availableWidth
+    clip: true
+
     property string rawTag: ""
     property string tagKey: ""
     property string tagLabel: ""

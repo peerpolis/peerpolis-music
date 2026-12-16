@@ -6,6 +6,62 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.131.0] - 2026-12-16
+
+### Milestone
+
+- [UI M95 — Responsive Desktop Layout, Wrapping View Toolbars, TrackRow Adaptation & Non-Overflowing PlayerBar](SPEC.md#ui-milestone-95-responsive-desktop-layout-wrapping-view-toolbars-trackrow-adaptation--non-overflowing-playerbar)
+
+### Fixed
+
+- Non-maximized and sub-FullHD desktop windows (`760`–`1366 px`) no longer
+  clip list content behind the right drawer: `LibraryView` header actions,
+  sub-tabs, Liked Songs toolbar and playlist header actions, `TransfersView`
+  tabs/filters/bulk actions, and the `AlbumView`/`ArtistView` metadata and
+  action rows now wrap with `Flow` layouts, and narrow heroes stack the cover
+  or avatar above metadata.
+- `TrackRow` clips to its bounds, adapts title/duration widths below `420 px`
+  and folds its availability pill into the row accessibility name; external
+  pin-kind/provenance badges hide below `560 px` so track lists keep their
+  Like, duration and overflow controls inside the center pane.
+- `TagView` sets `contentWidth: availableWidth` and clips overflowing content.
+- `TopBar` compresses the daemon status pill below `600 px` and collapses the
+  right-drawer toggle to an icon button below `520 px`, preserving full
+  accessible names and tooltips.
+- `PlayerBar` no longer overflows or overlaps across desktop widths: the left
+  zone is clamped to `160..270 px` with restore/continuity chips moved to the
+  right status strip, the center zone keeps a `215 px` minimum, and the right
+  zone is split into a two-row `ColumnLayout` with a bounded elided source chip
+  and width-gated seeding/visibility telemetry.
+
+### Added
+
+- Smart shell breakpoints in `Main.qml`: the left sidebar auto-collapses to the
+  `72 px` icon rail when the projected center pane falls below `580 px`
+  (preserving manual toggling and auto-restoring on widen), `rightDrawer` uses
+  `256 px` below `1100 px`, `SettingsSubSidebar` uses `184 px` below `1200 px`,
+  and the center pane enforces `Layout.minimumWidth: 320`.
+- `PlayerBar` overflow control: `playerMoreControlsButton` (`more_vert`) at
+  `720..1119 px` opens the anchored `playerMoreControlsMenu` above the bar
+  with Transfers (narrow only), Playback speed, Sleep timer, Equalizer,
+  Sources & Telemetry, Local Files, Synced Lyrics, Fullscreen Lyrics and Your
+  Devices; all 13 direct controls remain visible at `>= 1120 px` (including
+  `1280 px`). Added schema-v2 HintRegistry entries and updated the TopBar
+  drawer toggle hint.
+
+### Verification
+
+- `TestM95Ui::libraryLikedSongsNeverClippedBehindRightDrawer`,
+  `TestM95Ui::viewsDoNotOverflowHorizontallyWhenNarrow`,
+  `TestM95Ui::playerBarNeverOverflowsAcrossDesktopWidths`,
+  `TestM95Ui::playerBarOverflowMenuWorksAtMediumWidth`,
+  `TestM95Ui::shellAutoCollapsesLeftSidebarWhenCenterSqueezed` (all proven
+  failing on pre-fix `main`), plus three consecutive green runs of `m95_ui`,
+  `m94_ui`, `m93_ui`, `m90_ui`, `m89_ui`, `m87_ui`, `m72_ui`, `m64_ui`,
+  `m24_ui`, `m24_1_ui`, `m76_ui`, `m16_focus`, `m15_ui`, `m31_ui`, `m80_ui`,
+  `make cache-status`, `make proto-check`, `make version-check`,
+  `make release-check`, `make verify`.
+
 ## [0.130.0] - 2026-12-16
 
 ### Milestone

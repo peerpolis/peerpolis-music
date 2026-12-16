@@ -33,6 +33,13 @@ Rectangle {
             ? qsTr("Connecting")
             : (topBar.coreConnected ? qsTr("Catalog only, daemon offline") : qsTr("Offline")))
     readonly property string daemonAccessibleName: qsTr("Daemon: %1").arg(topBar.daemonStateName)
+    readonly property string daemonCompactText: topBar.daemonConnected
+        ? qsTr("Online")
+        : ((topBar.daemonState === "reconnecting" || topBar.daemonState === "connecting")
+            ? qsTr("Sync…")
+            : qsTr("Offline"))
+    readonly property bool narrowDesktop: !topBar.compactLayout && topBar.width < 600
+    readonly property bool ultraNarrowDesktop: !topBar.compactLayout && topBar.width < 520
 
     signal backClicked()
     signal forwardClicked()
@@ -139,6 +146,7 @@ Rectangle {
             objectName: "topBarSearchField"
             Accessible.name: qsTr("Search the catalog")
             Layout.fillWidth: true
+            Layout.minimumWidth: 100
             Layout.maximumWidth: topBar.compactLayout ? 10000 : 460
             implicitHeight: topBar.compactLayout ? Theme.touchTargetMin : 38
             text: topBar.searchText
@@ -318,7 +326,7 @@ Rectangle {
             objectName: "topBarDaemonPill"
             visible: !topBar.compactLayout
             implicitHeight: 32
-            implicitWidth: statusRow.implicitWidth + Theme.spaceMd
+            implicitWidth: topBar.ultraNarrowDesktop ? 28 : statusRow.implicitWidth + Theme.spaceMd
             radius: Theme.radiusPill
             color: statusPillArea.containsMouse ? Theme.bgHover : Theme.bgElevated
             border.color: Theme.borderSubtle
@@ -350,9 +358,11 @@ Rectangle {
                 }
 
                 Label {
-                    text: topBar.daemonPillText
+                    visible: !topBar.ultraNarrowDesktop
+                    text: topBar.narrowDesktop ? topBar.daemonCompactText : topBar.daemonPillText
                     color: Theme.textSecondary
                     font.pixelSize: Theme.fontXs
+                    elide: Text.ElideRight
                 }
             }
 
@@ -367,6 +377,10 @@ Rectangle {
             objectName: "topBarDrawerToggleButton"
             visible: !topBar.compactLayout
             text: topBar.rightDrawerOpen ? qsTr("Hide Drawer") : qsTr("Show Drawer")
+            readonly property string accessibleName: topBar.rightDrawerOpen
+                ? qsTr("Hide right drawer")
+                : qsTr("Show right drawer")
+            Accessible.name: accessibleName
             onClicked: topBar.drawerToggleClicked()
             background: Rectangle {
                 radius: Theme.radiusPill
@@ -374,14 +388,31 @@ Rectangle {
                 border.color: Theme.borderSubtle
                 border.width: 1
             }
-            contentItem: Label {
-                text: drawerToggleBtn.text
-                color: Theme.textPrimary
-                font.pixelSize: Theme.fontXs
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
-                leftPadding: Theme.spaceSm
-                rightPadding: Theme.spaceSm
+            contentItem: Item {
+                implicitWidth: topBar.ultraNarrowDesktop ? 32 : drawerToggleLabel.implicitWidth
+                implicitHeight: 30
+                Icon {
+                    visible: topBar.ultraNarrowDesktop
+                    anchors.centerIn: parent
+                    name: topBar.rightDrawerOpen ? "chevron_right" : "chevron_left"
+                    size: Theme.iconSm
+                    color: Theme.textPrimary
+                }
+                Label {
+                    id: drawerToggleLabel
+                    visible: !topBar.ultraNarrowDesktop
+                    anchors.fill: parent
+                    text: drawerToggleBtn.text
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontXs
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                    leftPadding: Theme.spaceSm
+                    rightPadding: Theme.spaceSm
+                }
+            }
+            HoverToolTip {
+                text: drawerToggleBtn.accessibleName
             }
         }
     }

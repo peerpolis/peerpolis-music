@@ -213,7 +213,32 @@ ApplicationWindow {
         hasFocusedTrack: FocusContext.hasFocusedTrack
     })
 
-    property bool sidebarCollapsed: false
+    property bool userSidebarCollapsed: false
+    property bool narrowSidebarExpandedOverride: false
+    readonly property int effectiveDrawerWidth: root.width < 1100 ? 256 : Theme.drawerWidth
+    readonly property int effectiveSettingsSubWidth: root.width < 1200 ? 184 : 220
+    readonly property bool settingsSubVisible: !root.compactLayout && root.currentRoute.view === "Settings"
+    readonly property int projectedCenterWithExpandedSidebar: root.width
+        - Theme.sidebarExpandedWidth
+        - (root.rightDrawerOpen ? root.effectiveDrawerWidth : 0)
+        - (root.settingsSubVisible ? root.effectiveSettingsSubWidth : 0)
+        - 32
+    readonly property bool autoCollapseSidebar: !root.compactLayout
+        && root.projectedCenterWithExpandedSidebar < 580
+    readonly property bool effectiveSidebarCollapsed: root.autoCollapseSidebar
+        ? !root.narrowSidebarExpandedOverride
+        : root.userSidebarCollapsed
+    readonly property bool sidebarCollapsed: root.effectiveSidebarCollapsed
+    onAutoCollapseSidebarChanged: {
+        if (!autoCollapseSidebar) narrowSidebarExpandedOverride = false
+    }
+    function toggleSidebarCollapsed() {
+        if (root.autoCollapseSidebar) {
+            root.narrowSidebarExpandedOverride = !root.narrowSidebarExpandedOverride
+        } else {
+            root.userSidebarCollapsed = !root.userSidebarCollapsed
+        }
+    }
     property bool rightDrawerOpen: true
     property string activeDrawerTab: "Queue"
 
@@ -2570,10 +2595,10 @@ Timer {
                 Layout.fillHeight: true
                 Layout.topMargin: Theme.spaceSm
                 Layout.leftMargin: Theme.spaceSm
-                Layout.preferredWidth: root.sidebarCollapsed
+                Layout.preferredWidth: root.effectiveSidebarCollapsed
                     ? Theme.sidebarCollapsedWidth
                     : Theme.sidebarExpandedWidth
-                collapsed: root.sidebarCollapsed
+                collapsed: root.effectiveSidebarCollapsed
                 activeSection: root.activeSection
                 coreConnected: root.hasBridge ? coreBridge.coreConnected : false
                 daemonConnected: root.hasBridge ? coreBridge.daemonConnected : false
@@ -2597,15 +2622,15 @@ Timer {
                 onSettingsSectionSelected: function(sectionId) {
                     root.openSettingsSection(sectionId)
                 }
-                onToggleCollapsed: root.sidebarCollapsed = !root.sidebarCollapsed
+                onToggleCollapsed: root.toggleSidebarCollapsed()
             }
 
             SettingsSubSidebar {
                 id: settingsSubSidebar
-                visible: !root.compactLayout && root.currentRoute.view === "Settings"
+                visible: root.settingsSubVisible
                 Layout.fillHeight: true
                 Layout.topMargin: Theme.spaceSm
-                Layout.preferredWidth: 220
+                Layout.preferredWidth: root.effectiveSettingsSubWidth
                 sections: settingsView.filteredSettingsSections
                 activeSection: settingsView.activeSection
                 onSectionSelected: function(sectionId) { root.openSettingsSection(sectionId) }
@@ -2615,6 +2640,7 @@ Timer {
             Rectangle {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                Layout.minimumWidth: 320
                 Layout.topMargin: root.compactLayout ? 0 : Theme.spaceSm
                 Layout.leftMargin: 0
                 Layout.rightMargin: (!root.rightDrawerOpen && !root.compactLayout) ? Theme.spaceSm : 0
@@ -2981,7 +3007,7 @@ Timer {
                 Layout.fillHeight: true
                 Layout.topMargin: Theme.spaceSm
                 Layout.rightMargin: Theme.spaceSm
-                Layout.preferredWidth: Theme.drawerWidth
+                Layout.preferredWidth: root.effectiveDrawerWidth
                 radius: Theme.radiusMd
                 color: Theme.bgSurface
                 border.color: Theme.borderSubtle
