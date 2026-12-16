@@ -6,6 +6,27 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.129.2] - 2026-12-16
+
+### Fixed
+
+- Mouse-wheel gestures now work reliably on real wheel, touchpad and
+  smooth/high-resolution scroll devices: the comfort controls use non-button
+  `MouseArea` overlays that read both `angleDelta` and `pixelDelta` instead of
+  `WheelHandler`, so the wheel adjusts the speed button (±0.10×), speed popup
+  rows (±0.10× except the fixed 1.00× slot), sleep popup timed rows (±5 min),
+  the player-bar volume slider (±0.05 with unmute and save), and the Now
+  Playing sheet volume slider (±0.05 with unmute), on both surfaces.
+
+### Verification
+
+- Extended offscreen `test_m93_ui` with pixelDelta-only wheel events (the
+  path that failed on the pre-fix tree), sleep-row wheel assertions for
+  PlayerBar and NowPlayingSheet, and Now Playing sheet volume-wheel coverage;
+  `m93_ui`, `m87_ui`, `m64_ui`, `m24_1_ui`, `CGO_ENABLED=0`, `-race`,
+  `make proto-check`, `make version-check`, `make release-check`,
+  `make verify`.
+
 ## [0.129.1] - 2026-12-16
 
 ### Milestone

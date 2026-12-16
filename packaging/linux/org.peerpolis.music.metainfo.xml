@@ -34,6 +34,16 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.129.2" date="2026-12-16">
+      <description>
+        <p>
+          Mouse-wheel gestures now adjust playback speed on the speed button
+          and speed popup rows, adjust timing presets on sleep popup rows, and
+          adjust volume on the player-bar and Now Playing sheet volume sliders,
+          including smooth and high-resolution scroll devices.
+        </p>
+      </description>
+    </release>
     <release version="0.129.1" date="2026-12-16">
       <description>
         <p>

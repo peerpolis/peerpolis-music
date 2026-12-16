@@ -62,6 +62,17 @@ Popup {
         }
         return defaults[slot]
     }
+    // UI Milestone 93.1: support angleDelta, pixelDelta, or both.
+    function wheelDirection(event) {
+        if (!event) return 0
+        var angle = event.angleDelta ? event.angleDelta.y : 0
+        if (angle > 0) return 1
+        if (angle < 0) return -1
+        var pixel = event.pixelDelta ? event.pixelDelta.y : 0
+        if (pixel > 0) return 1
+        if (pixel < 0) return -1
+        return 0
+    }
     readonly property int speedIndex: {
         if (!hasCtrl) return -1
         for (var i = 0; i < 8; ++i) {
@@ -851,6 +862,21 @@ Popup {
                                     audioController.setVolume(value)
                                 }
                             }
+                            // UI Milestone 93.1: wheel over the sheet volume adjusts by 0.05.
+                            MouseArea {
+                                anchors.fill: parent
+                                acceptedButtons: Qt.NoButton
+                                enabled: !sheet.castActive
+                                onWheel: function(wheel) {
+                                    wheel.accepted = true
+                                    if (!sheet.hasCtrl || sheet.castActive) return
+                                    var dir = sheet.wheelDirection(wheel)
+                                    if (dir === 0) return
+                                    var next = Math.max(0, Math.min(1, audioController.volume + (dir > 0 ? 0.05 : -0.05)))
+                                    audioController.setMuted(false)
+                                    audioController.setVolume(next)
+                                }
+                            }
 
                             Binding on value {
                                 when: !sheetVolumeSlider.pressed
@@ -909,12 +935,15 @@ Popup {
                                 }
                             }
                             // UI Milestone 93: wheel nudges playback speed by 0.10x.
-                            WheelHandler {
-                                onWheel: function(event) {
-                                    event.accepted = true
+                            MouseArea {
+                                anchors.fill: parent
+                                acceptedButtons: Qt.NoButton
+                                onWheel: function(wheel) {
+                                    wheel.accepted = true
                                     if (!sheet.hasCtrl) return
-                                    if (event.angleDelta.y > 0) audioController.nudgePlaybackSpeed(0.10)
-                                    else if (event.angleDelta.y < 0) audioController.nudgePlaybackSpeed(-0.10)
+                                    var dir = sheet.wheelDirection(wheel)
+                                    if (dir > 0) audioController.nudgePlaybackSpeed(0.10)
+                                    else if (dir < 0) audioController.nudgePlaybackSpeed(-0.10)
                                 }
                             }
                         }
@@ -1025,12 +1054,15 @@ Popup {
                                                 audioController.resetSpeedPreset(sheetSpeedItem.slot)
                                         }
                                     }
-                                    WheelHandler {
-                                        onWheel: function(event) {
-                                            event.accepted = true
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        acceptedButtons: Qt.NoButton
+                                        onWheel: function(wheel) {
+                                            wheel.accepted = true
                                             if (!sheetSpeedItem.editable || !sheet.hasCtrl) return
-                                            if (event.angleDelta.y > 0) audioController.adjustSpeedPreset(sheetSpeedItem.slot, 0.10)
-                                            else if (event.angleDelta.y < 0) audioController.adjustSpeedPreset(sheetSpeedItem.slot, -0.10)
+                                            var dir = sheet.wheelDirection(wheel)
+                                            if (dir > 0) audioController.adjustSpeedPreset(sheetSpeedItem.slot, 0.10)
+                                            else if (dir < 0) audioController.adjustSpeedPreset(sheetSpeedItem.slot, -0.10)
                                         }
                                     }
                                 }
@@ -1206,6 +1238,17 @@ Popup {
                                         onTapped: {
                                             if (sheetSleepItem.timed && sheet.hasCtrl)
                                                 audioController.resetSleepPreset(sheetSleepItem.slot)
+                                        }
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        acceptedButtons: Qt.NoButton
+                                        onWheel: function(wheel) {
+                                            wheel.accepted = true
+                                            if (!sheetSleepItem.timed || !sheet.hasCtrl) return
+                                            var dir = sheet.wheelDirection(wheel)
+                                            if (dir > 0) audioController.adjustSleepPreset(sheetSleepItem.slot, 5)
+                                            else if (dir < 0) audioController.adjustSleepPreset(sheetSleepItem.slot, -5)
                                         }
                                     }
                                 }

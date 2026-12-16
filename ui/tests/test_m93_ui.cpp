@@ -45,13 +45,10 @@ QPoint windowPoint(QQuickItem* item)
     return item->mapToScene(item->boundingRect().center()).toPoint();
 }
 
-void sendWheel(QQuickWindow* window, const QPointF& pos, int angleY)
+void sendWheel(QQuickWindow* window, const QPointF& pos, int angleY, int pixelY = 0)
 {
     QVERIFY(window != nullptr);
-    QWheelEvent event(pos, window->mapToGlobal(pos), QPoint(), QPoint(0, angleY),
-                      Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
-    QCoreApplication::sendEvent(window, &event);
-    QCoreApplication::processEvents();
+    QTest::wheelEvent(window, pos, QPoint(0, angleY), QPoint(0, pixelY));
     QTest::qWait(30);
 }
 
@@ -60,6 +57,14 @@ void sendWheelToItem(QQuickItem* item, int angleY)
     QVERIFY(item != nullptr);
     QVERIFY(item->window() != nullptr);
     sendWheel(item->window(), item->mapToScene(item->boundingRect().center()), angleY);
+}
+
+// Many touchpads and smooth/high-resolution mice report pixelDelta only.
+void sendPixelWheelToItem(QQuickItem* item, int pixelY)
+{
+    QVERIFY(item != nullptr);
+    QVERIFY(item->window() != nullptr);
+    sendWheel(item->window(), item->mapToScene(item->boundingRect().center()), 0, pixelY);
 }
 
 void middleClickItem(QQuickItem* item)
@@ -304,6 +309,20 @@ void TestM93Ui::hoverEditButtonsWheelAndMiddleClickRows()
     QVERIFY(menuItem(sleepMenu, QStringLiteral("playerSleepTimerItemPlus_0")) == nullptr);
     QVERIFY(menuItem(sleepMenu, QStringLiteral("playerSleepTimerItemMinus_1")) == nullptr);
 
+    // Wheel over timed sleep rows adjusts ±5 minutes (angle or pixel delta).
+    sendWheelToItem(sleepRow3, 120);
+    QCOMPARE(f.ctrl.adjustSleepPresetCalls, 3);
+    QCOMPARE(f.ctrl.lastPresetKind, QStringLiteral("sleep"));
+    QCOMPARE(f.ctrl.lastPresetSlot, 0);
+    QCOMPARE(f.ctrl.lastPresetDelta, 5.0);
+    QVERIFY(sleepMenu->property("opened").toBool());
+    sendPixelWheelToItem(sleepRow3, -15);
+    QCOMPARE(f.ctrl.adjustSleepPresetCalls, 4);
+    QCOMPARE(f.ctrl.lastPresetDelta, -5.0);
+    sendWheelToItem(menuItem(sleepMenu, QStringLiteral("playerSleepTimerItem_0")), 120);
+    QCOMPARE(f.ctrl.adjustSleepPresetCalls, 4);
+    QVERIFY(sleepMenu->property("opened").toBool());
+
     // Speed rows: hover reveals + / -; the 1.00x slot has none.
     QMetaObject::invokeMethod(sleepMenu, "close");
     QTest::qWait(20);
@@ -343,10 +362,14 @@ void TestM93Ui::hoverEditButtonsWheelAndMiddleClickRows()
     sendWheelToItem(speedRow2, -120);
     QCOMPARE(f.ctrl.adjustSpeedPresetCalls, 4);
     QVERIFY(std::abs(f.ctrl.lastPresetDelta + 0.10) < 1e-9);
+    sendPixelWheelToItem(speedRow2, 15);
+    QCOMPARE(f.ctrl.adjustSpeedPresetCalls, 5);
+    QCOMPARE(f.ctrl.lastPresetSlot, 2);
+    QVERIFY(std::abs(f.ctrl.lastPresetDelta - 0.10) < 1e-9);
     QQuickItem* speedRow3 = menuItem(speedMenu, QStringLiteral("playerSpeedItem_3"));
     QVERIFY(speedRow3 != nullptr);
     sendWheelToItem(speedRow3, 120);
-    QCOMPARE(f.ctrl.adjustSpeedPresetCalls, 4);
+    QCOMPARE(f.ctrl.adjustSpeedPresetCalls, 5);
     QVERIFY(speedMenu->property("opened").toBool());
 
     // Middle-click resets editable rows without activating or closing.
@@ -417,6 +440,13 @@ void TestM93Ui::buttonsAndVolumeWheelGestures()
     QCOMPARE(f.ctrl.nudgePlaybackSpeedCalls, 2);
     QVERIFY(std::abs(f.ctrl.lastSpeedNudge + 0.10) < 1e-9);
     QVERIFY(std::abs(f.ctrl.playbackSpeed - 1.0) < 1e-9);
+    sendPixelWheelToItem(speedButton, 15);
+    QCOMPARE(f.ctrl.nudgePlaybackSpeedCalls, 3);
+    QVERIFY(std::abs(f.ctrl.lastSpeedNudge - 0.10) < 1e-9);
+    QVERIFY(std::abs(f.ctrl.playbackSpeed - 1.1) < 1e-9);
+    sendPixelWheelToItem(speedButton, -15);
+    QCOMPARE(f.ctrl.nudgePlaybackSpeedCalls, 4);
+    QVERIFY(std::abs(f.ctrl.playbackSpeed - 1.0) < 1e-9);
 
     // Wheel over the player-bar volume slider adjusts ±0.05, unmutes and saves.
     f.ctrl.setVolume(0.5);
@@ -438,6 +468,11 @@ void TestM93Ui::buttonsAndVolumeWheelGestures()
     f.ctrl.setVolume(0.02);
     sendWheelToItem(volumeSlider, -120);
     QVERIFY(std::abs(f.ctrl.volume - 0.0) < 1e-9);
+    f.ctrl.setVolume(0.5);
+    f.ctrl.setMuted(true);
+    sendPixelWheelToItem(volumeSlider, 15);
+    QVERIFY(std::abs(f.ctrl.volume - 0.55) < 1e-9);
+    QVERIFY(!f.ctrl.muted);
 
     m16::verifyNoWarnings(f.harness.warnings);
 }
@@ -475,6 +510,14 @@ void TestM93Ui::sheetParity()
                           QStringLiteral("End of album"), QStringLiteral("15 min"),
                           QStringLiteral("30 min"), QStringLiteral("60 min"),
                           QStringLiteral("90 min")}));
+    QQuickItem* sheetSleepRow3 = menuItem(sleepMenu, QStringLiteral("sheetSleepTimerItem_3"));
+    QVERIFY(sheetSleepRow3 != nullptr);
+    sendPixelWheelToItem(sheetSleepRow3, 15);
+    QCOMPARE(ctrl.adjustSleepPresetCalls, 1);
+    QCOMPARE(ctrl.lastPresetKind, QStringLiteral("sleep"));
+    QCOMPARE(ctrl.lastPresetSlot, 0);
+    QCOMPARE(ctrl.lastPresetDelta, 5.0);
+    QVERIFY(sleepMenu->property("opened").toBool());
     clickButton(menuItem(sleepMenu, QStringLiteral("sheetSleepTimerItem_2")));
     QCOMPARE(ctrl.startSleepTimerEndOfAlbumCalls, 1);
 
@@ -491,6 +534,9 @@ void TestM93Ui::sheetParity()
     QCOMPARE(ctrl.lastPresetSlot, 2);
     QVERIFY(std::abs(ctrl.lastPresetDelta - 0.10) < 1e-9);
     QVERIFY(speedMenu->property("opened").toBool());
+    sendPixelWheelToItem(sheetSpeedRow2, -15);
+    QCOMPARE(ctrl.adjustSpeedPresetCalls, 2);
+    QVERIFY(std::abs(ctrl.lastPresetDelta + 0.10) < 1e-9);
     sheetSpeedRow2->setProperty("highlighted", true);
     QTest::qWait(30);
     QVERIFY(menuItem(speedMenu, QStringLiteral("sheetSpeedItemPlus_2")) != nullptr);
@@ -505,6 +551,16 @@ void TestM93Ui::sheetParity()
     QCOMPARE(ctrl.resetPlaybackSpeedCalls, 1);
     QVERIFY(std::abs(ctrl.playbackSpeed - 1.0) < 1e-9);
     QVERIFY(!speedMenu->property("opened").toBool());
+
+    QQuickItem* sheetVolumeSlider = findByName(sheetRoot, QStringLiteral("sheetVolumeSlider"));
+    QVERIFY(sheetVolumeSlider != nullptr);
+    ctrl.setVolume(0.5);
+    ctrl.setMuted(true);
+    sendPixelWheelToItem(sheetVolumeSlider, 15);
+    QVERIFY(std::abs(ctrl.volume - 0.55) < 1e-9);
+    QVERIFY(!ctrl.muted);
+    sendWheelToItem(sheetVolumeSlider, -120);
+    QVERIFY(std::abs(ctrl.volume - 0.5) < 1e-9);
     QVERIFY(QMetaObject::invokeMethod(sheet.get(), "close"));
 
     m16::verifyNoWarnings(harness.warnings);
