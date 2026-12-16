@@ -6,6 +6,54 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.129.1] - 2026-12-16
+
+### Milestone
+
+- UI Milestone 68.1 — Visible Quit Confirmation From the Tray, Hidden-Window
+  Quit & Ctrl+Shift+Q Quit Shortcut
+  ([SPEC.md §8 UI M68.1](SPEC.md#ui-milestone-681-visible-quit-confirmation-from-the-tray-hidden-window-quit--ctrlshiftq-quit-shortcut)).
+
+### Fixed
+
+- Tray **Quit** while music is playing or downloads are active no longer opens
+  an invisible confirmation dialog on a hidden main window: `Main.requestDesktopQuit()`
+  surfaces the main window first (closing fullscreen lyrics, hiding the mini
+  player and raising/activating the window) and opens `DesktopQuitDialog` only
+  when it is not already open. Playback and downloads keep running until the
+  user confirms; **Keep running** leaves the now-visible window open.
+
+### Added
+
+- Application-local **Ctrl+Shift+Q** shortcut (`quitApp` registry entry under
+  Help, label "Quit PeerPolis Music") that runs the same quit flow from the
+  main window, mini player and fullscreen lyrics: it asks before stopping
+  playback/downloads and never merely hides the window to the tray. It works
+  while typing, in dialogs and over focused controls; it is not an OS-global
+  hotkey.
+
+### Changed
+
+- MPRIS `Quit` is routed through `DesktopIntegration::requestQuit()` (emitting
+  `quitRequested`) instead of calling `QCoreApplication::quit()` directly, so
+  every explicit quit reaches the QML-owned flow.
+- The Play Queue drawer no longer uses Ctrl+Shift+Q as an alternate shortcut
+  (now Ctrl+Shift+Q quits the app); it keeps Ctrl+Q, and on macOS uses
+  Cmd+Option+Q because Cmd+Q is the OS quit and Cmd+Shift+Q is the new in-app
+  quit shortcut.
+
+### Verification
+
+- New failing-first `TestM68Ui::trayQuitWithPlaybackShowsConfirmationOnHiddenWindow`
+  and `TestM68Ui::hiddenWindowMiniPlayerAndFullscreenClosedBeforeQuitDialog`,
+  new `TestM16Shortcuts::quitShortcutQuitsThroughFlow` and
+  `TestM16Shortcuts::quitShortcutRegistryAndHelpSection`, and
+  `TestM68TrayActionsAndMiniPlayer::desktopIntegrationRequestQuitEmitsSignal`;
+  updated shortcut registry counts (37 entries, 27 global, Help has 3 rows);
+  existing `m68`/`m16`/`m15`/`m81`/`m72`/`m24`/`m24_1` suites,
+  `make proto-check`, `make version-check`, `make release-check`,
+  `make verify`.
+
 ## [0.129.0] - 2026-12-15
 
 ### Milestone

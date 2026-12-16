@@ -34,6 +34,17 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.129.1" date="2026-12-16">
+      <description>
+        <p>
+          Quitting from the tray while music is playing or downloads are active
+          now surfaces a hidden or covered main window before showing the
+          confirmation dialog, and the new application-local Ctrl+Shift+Q
+          shortcut runs the same quit flow without hiding to the tray; MPRIS
+          Quit uses the shared QML quit path.
+        </p>
+      </description>
+    </release>
     <release version="0.129.0" date="2026-12-15">
       <description>
         <p>
