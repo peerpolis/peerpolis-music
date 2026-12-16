@@ -6,6 +6,34 @@ All notable changes to PeerPolis Music are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.127.2] - 2026-12-15
+
+### Milestone
+
+- UI Milestone 72.2 — Settings Body Section Order Matches the Submenu Order
+  ([SPEC.md §8 UI M72.2](SPEC.md#ui-milestone-722-settings-body-section-order-matches-the-submenu-order)).
+
+### Fixed
+
+- The Settings body now renders its sections in the same order as the
+  `settingsSections`-driven submenu: the Desktop Integration heading
+  (`settingsSection_desktop`) and `DesktopSettingsSection` card moved above the
+  Keyboard Shortcuts Reference card, so the body order ends `cache, desktop,
+  shortcuts, diagnostics` matching the submenu. The other 13 indexed sections
+  already matched; the `settingsSections` array, submenu, anchors, bindings,
+  search and deep links are unchanged.
+
+### Verification
+
+- New `TestM72Ui::settingsBodyOrderMatchesSubmenuOrder` collects the
+  `settingsSection_*` heading anchors, maps their laid-out positions into
+  `SettingsView` and asserts the ascending id list equals `settingsSections`
+  (fails on the pre-fix tree with `shortcuts, diagnostics, desktop`), plus the
+  full `TestM72Ui` suite, `m72_ui`/`m24_ui`/`m24_1_ui`/`m76_ui`/`m87_ui`/
+  `m15_ui`/`m15_navigation`, `CGO_ENABLED=0` Go build, `gofmt`/`go vet`,
+  `make proto-check`, `make version-check`, `make release-check`,
+  `make verify`.
+
 ## [0.127.1] - 2026-12-15
 
 ### Milestone
